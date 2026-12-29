@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -177,6 +178,10 @@ impl SubrunConfig {
             }
         }
 
+        if let Some(url) = self.vscode_lm.url.as_deref() {
+            validate_loopback_url(url)?;
+        }
+
         // Reject multi-step alias cycles across distinct keys while allowing single-hop
         // self-pinning (e.g. `claude-sonnet-4-5 -> claude-sonnet-4-5`) and prefix rewrites
         // that resolve back to the same pattern key (e.g. `claude-sonnet-* -> claude-sonnet-4-5`).
@@ -256,6 +261,16 @@ pub fn merge_runtime_config(
         return Err(ConfigError::MissingBackendOrPool);
     };
 
+    let resolved_pool_set: BTreeSet<BackendId> = pool.iter().copied().collect();
+    for (pattern, target) in &cfg.aliases {
+        if !resolved_pool_set.contains(&target.backend) {
+            return Err(ConfigError::Validation(format!(
+                "alias '{pattern}' targets backend '{}' which is absent from resolved pool",
+                target.backend
+            )));
+        }
+    }
+
     Ok(ResolvedRuntimeConfig {
         pool,
         sticky_ttl_secs: cfg.sticky_ttl_secs,
@@ -264,6 +279,77 @@ pub fn merge_runtime_config(
         aliases: cfg.aliases,
         vscode_lm: cfg.vscode_lm,
     })
+}
+
+/// Validates that a `vscode_lm.url` points strictly to a loopback HTTP(S) endpoint
+/// (`127.0.0.0/8`, `[::1]`, or `localhost`), preventing bearer token exfiltration to remote hosts.
+pub fn validate_loopback_url(raw: &str) -> Result<(), ConfigError> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "vscode_lm.url '{raw}' must start with http:// or https://"
+            ))
+        })?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(ConfigError::Validation(format!(
+            "vscode_lm.url '{raw}' has an invalid authority"
+        )));
+    }
+
+    let (host, port_opt) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some(end) = bracketed.find(']') else {
+            return Err(ConfigError::Validation(format!(
+                "vscode_lm.url '{raw}' has an unclosed IPv6 host"
+            )));
+        };
+        let host = &bracketed[..end];
+        let after = &bracketed[end + 1..];
+        let port = if after.is_empty() {
+            None
+        } else {
+            let Some(port_str) = after.strip_prefix(':') else {
+                return Err(ConfigError::Validation(format!(
+                    "vscode_lm.url '{raw}' has trailing characters after IPv6 host"
+                )));
+            };
+            Some(port_str)
+        };
+        (host, port)
+    } else if let Some((host, port_str)) = authority.rsplit_once(':') {
+        (host, Some(port_str))
+    } else {
+        (authority, None)
+    };
+
+    if let Some(port_str) = port_opt
+        && port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none()
+    {
+        return Err(ConfigError::Validation(format!(
+            "vscode_lm.url '{raw}' has an invalid port"
+        )));
+    }
+
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<Ipv4Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+        || host
+            .parse::<Ipv6Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+
+    if !is_loopback {
+        return Err(ConfigError::Validation(format!(
+            "vscode_lm.url '{raw}' must target a loopback host (127.0.0.1, [::1], or localhost)"
+        )));
+    }
+
+    Ok(())
 }
 
 /// Resolves an exact or longest trailing-`*` prefix alias in a single pass.

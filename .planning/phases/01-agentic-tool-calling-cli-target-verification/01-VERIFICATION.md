@@ -30,7 +30,7 @@ covered_files:
   - src/protocol/openai.rs
   - src/protocol/sse.rs
   - src/proxy/router.rs
-covered_digest: "v5:sha256:eba7d325cb391e3ef7788cfb5da11c5e608437e4e8ecba5a5fa5efe132efc0cb"
+covered_digest: "v5:sha256:bc4b58cc5ca355a649b443ab4e92a5099477983f0881af73f087bc320cf66f94"
 behavior_unverified: 0
 overrides_applied: 0
 ---

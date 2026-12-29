@@ -141,14 +141,41 @@ function safeParseToolArguments(rawArgs) {
   return {};
 }
 
-function convertMessages(messages, constructors) {
+function buildResponseFormatInstruction(responseFormat) {
+  if (!responseFormat || typeof responseFormat !== "object") {
+    return null;
+  }
+  if (responseFormat.type === "json_object") {
+    return "Respond with a single valid JSON object only. Do not include markdown fences or surrounding prose.";
+  }
+  if (responseFormat.type === "json_schema") {
+    const spec =
+      responseFormat.json_schema && typeof responseFormat.json_schema === "object"
+        ? responseFormat.json_schema
+        : {};
+    const name = typeof spec.name === "string" && spec.name.trim() ? spec.name.trim() : "response";
+    const schema = spec.schema && typeof spec.schema === "object" ? spec.schema : {};
+    return (
+      `Respond with a single valid JSON object matching the schema "${name}" only. ` +
+      `Do not include markdown fences or surrounding prose.\nSchema:\n${JSON.stringify(schema)}`
+    );
+  }
+  return null;
+}
+
+function convertMessages(messages, constructors, responseFormat) {
   const MessageCtor = constructors && constructors.LanguageModelChatMessage;
   const TextPartCtor = constructors && constructors.LanguageModelTextPart;
   const ToolCallPartCtor = constructors && constructors.LanguageModelToolCallPart;
   const ToolResultPartCtor = constructors && constructors.LanguageModelToolResultPart;
   const useVscodeCtors = Boolean(MessageCtor && MessageCtor.User && MessageCtor.Assistant);
 
-  return messages.map((msg) => {
+  const formatInstruction = buildResponseFormatInstruction(responseFormat);
+  const inputMessages = formatInstruction
+    ? [{ role: "system", content: formatInstruction }, ...messages]
+    : messages;
+
+  return inputMessages.map((msg) => {
     const role = msg && typeof msg.role === "string" ? msg.role : "user";
     const text = extractTextContent(msg ? msg.content : "");
 
@@ -241,7 +268,48 @@ function buildRequestOptions(body, constructors) {
     options.tools = tools;
   }
 
+  if (
+    typeof body.max_tokens === "number" &&
+    Number.isFinite(body.max_tokens) &&
+    body.max_tokens > 0
+  ) {
+    options.modelOptions = { max_tokens: Math.floor(body.max_tokens) };
+  }
+
   return options;
+}
+
+async function estimateTokenCount(model, text, ctsToken) {
+  if (typeof text !== "string" || text.length === 0) {
+    return 0;
+  }
+  if (model && typeof model.countTokens === "function") {
+    try {
+      const counted = await model.countTokens(text, ctsToken);
+      if (typeof counted === "number" && Number.isFinite(counted) && counted >= 0) {
+        return Math.floor(counted);
+      }
+    } catch {
+      // Fall back to deterministic char heuristic if countTokens rejects.
+    }
+  }
+  return Math.ceil(text.length / 4);
+}
+
+function serializeMessagesForTokenCount(messages) {
+  return messages
+    .map((msg) => {
+      const parts = [extractTextContent(msg ? msg.content : "")];
+      if (msg && Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          const fn = tc && tc.function ? tc.function : {};
+          parts.push(`${fn.name || ""}:${typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {})}`);
+        }
+      }
+      return parts.filter(Boolean).join("\n");
+    })
+    .filter(Boolean)
+    .join("\n");
 }
 
 function createCancellationController(constructors) {
@@ -426,9 +494,15 @@ function createBridgeServer(config = {}) {
         return;
       }
 
-      const messages = convertMessages(body.messages, constructors);
+      const messages = convertMessages(body.messages, constructors, body.response_format);
       const options = buildRequestOptions(body, constructors);
       const cts = createCancellationController(constructors);
+      const promptText = [
+        buildResponseFormatInstruction(body.response_format) || "",
+        serializeMessagesForTokenCount(body.messages),
+      ]
+        .filter(Boolean)
+        .join("\n");
       const onAborted = () => cts.cancel();
       const onClose = () => {
         if (!res.writableEnded) {
@@ -459,6 +533,7 @@ function createBridgeServer(config = {}) {
           headersSent = true;
           let sentRole = false;
           let toolCallIndex = 0;
+          const completionParts = [];
 
           for await (const rawPart of response.stream) {
             if (cts.token.isCancellationRequested || res.writableEnded) {
@@ -472,6 +547,7 @@ function createBridgeServer(config = {}) {
               if (part.text.length === 0) {
                 continue;
               }
+              completionParts.push(part.text);
               const delta = sentRole
                 ? { content: part.text }
                 : { role: "assistant", content: part.text };
@@ -484,6 +560,7 @@ function createBridgeServer(config = {}) {
                 choices: [{ index: 0, delta, finish_reason: null }],
               });
             } else if (part.kind === "tool_call") {
+              completionParts.push(`${part.name}:${part.argumentsJson}`);
               const delta = {
                 ...(sentRole ? {} : { role: "assistant", content: null }),
                 tool_calls: [
@@ -511,6 +588,12 @@ function createBridgeServer(config = {}) {
           }
 
           if (!cts.token.isCancellationRequested && !res.writableEnded) {
+            const promptTokens = await estimateTokenCount(model, promptText, cts.token);
+            const completionTokens = await estimateTokenCount(
+              model,
+              completionParts.join(""),
+              cts.token
+            );
             writeSseChunk(res, {
               id: completionId,
               object: "chat.completion.chunk",
@@ -523,6 +606,11 @@ function createBridgeServer(config = {}) {
                   finish_reason: toolCallIndex > 0 ? "tool_calls" : "stop",
                 },
               ],
+              usage: {
+                prompt_tokens: promptTokens,
+                completion_tokens: completionTokens,
+                total_tokens: promptTokens + completionTokens,
+              },
             });
             res.write("data: [DONE]\n\n");
             res.end();
@@ -530,6 +618,7 @@ function createBridgeServer(config = {}) {
         } else {
           const textParts = [];
           const toolCalls = [];
+          const completionParts = [];
 
           for await (const rawPart of response.stream) {
             if (cts.token.isCancellationRequested) {
@@ -541,7 +630,9 @@ function createBridgeServer(config = {}) {
             }
             if (part.kind === "text") {
               textParts.push(part.text);
+              completionParts.push(part.text);
             } else if (part.kind === "tool_call") {
+              completionParts.push(`${part.name}:${part.argumentsJson}`);
               toolCalls.push({
                 id: part.id,
                 type: "function",
@@ -565,6 +656,12 @@ function createBridgeServer(config = {}) {
           if (toolCalls.length > 0) {
             message.tool_calls = toolCalls;
           }
+          const promptTokens = await estimateTokenCount(model, promptText, cts.token);
+          const completionTokens = await estimateTokenCount(
+            model,
+            completionParts.join(""),
+            cts.token
+          );
 
           sendJson(res, 200, {
             id: completionId,
@@ -578,6 +675,11 @@ function createBridgeServer(config = {}) {
                 finish_reason: toolCalls.length > 0 ? "tool_calls" : "stop",
               },
             ],
+            usage: {
+              prompt_tokens: promptTokens,
+              completion_tokens: completionTokens,
+              total_tokens: promptTokens + completionTokens,
+            },
           });
         }
       } catch {

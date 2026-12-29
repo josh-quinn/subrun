@@ -346,3 +346,84 @@ test("cancels upstream CancellationToken when client disconnects mid-stream", as
     assert.equal(cancelled, true);
   });
 });
+
+test("forwards response_format guidance, max_tokens modelOptions, and usage counts in SSE and JSON", async () => {
+  let captured = null;
+  const lm = createFakeLm({
+    models: [
+      {
+        id: "copilot-gpt-4o",
+        vendor: "copilot",
+        family: "gpt-4o",
+        countTokens: async (text) => Math.max(1, text.trim().split(/\s+/).length),
+      },
+    ],
+    onSendRequest: ({ messages, options }) => {
+      captured = { messages, options };
+      return {
+        stream: (async function* () {
+          yield { value: '{"city":"Dublin","temp_c":12}' };
+        })(),
+      };
+    },
+  });
+
+  const payload = {
+    model: "gpt-4o",
+    max_tokens: 256,
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "weather_report",
+        schema: { type: "object", properties: { city: { type: "string" } } },
+      },
+    },
+    messages: [{ role: "user", content: "Weather in Dublin?" }],
+  };
+
+  await withBridge({ lm }, async (baseUrl) => {
+    const jsonResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ...payload, stream: false }),
+    });
+    assert.equal(jsonResp.status, 200);
+    const jsonBody = await jsonResp.json();
+    assert.equal(captured.options.modelOptions.max_tokens, 256);
+    assert.equal(captured.messages[0].role, "system");
+    assert.ok(captured.messages[0].content.includes("weather_report"));
+    assert.ok(captured.messages[0].content.includes('"city"'));
+    assert.ok(jsonBody.usage.prompt_tokens > 0);
+    assert.ok(jsonBody.usage.completion_tokens > 0);
+    assert.equal(
+      jsonBody.usage.total_tokens,
+      jsonBody.usage.prompt_tokens + jsonBody.usage.completion_tokens
+    );
+
+    const sseResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ...payload, stream: true }),
+    });
+    assert.equal(sseResp.status, 200);
+    const rawSse = await sseResp.text();
+    const chunks = rawSse
+      .split("\n")
+      .filter((line) => line.startsWith("data:") && !line.includes("[DONE]"))
+      .map((line) => JSON.parse(line.slice(5).trim()));
+    const finalChunk = chunks.at(-1);
+    assert.equal(finalChunk.choices[0].finish_reason, "stop");
+    assert.ok(finalChunk.usage.prompt_tokens > 0);
+    assert.ok(finalChunk.usage.completion_tokens > 0);
+    assert.equal(
+      finalChunk.usage.total_tokens,
+      finalChunk.usage.prompt_tokens + finalChunk.usage.completion_tokens
+    );
+  });
+});

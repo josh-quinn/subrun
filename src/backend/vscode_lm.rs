@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::backend::{Backend, append_system_section};
 use crate::bridge::xml::{XmlToolCallParser, build_xml_tool_prompt};
+use crate::config::validate_loopback_url;
 use crate::domain::{
     BackendError, CanonicalEvent, CanonicalRequest, CanonicalRole, OutputFormat, StopReason,
     ToolBridgeMode, ToolChoice, Usage,
@@ -157,12 +158,15 @@ pub struct VscodeLmBackend {
 
 impl VscodeLmBackend {
     pub fn new(endpoint_url: impl Into<String>) -> Result<Self, BackendError> {
+        let endpoint_url = endpoint_url.into();
+        validate_loopback_url(&endpoint_url)
+            .map_err(|e| BackendError::InvalidRequest(e.to_string()))?;
         let client = reqwest::Client::builder()
             .no_proxy()
             .build()
             .map_err(|e| BackendError::Other(format!("failed to build HTTP client: {e}")))?;
         Ok(Self {
-            endpoint_url: endpoint_url.into(),
+            endpoint_url,
             bearer_token: None,
             client,
             tool_bridge: ToolBridgeMode::Auto,
@@ -431,6 +435,7 @@ pub struct OpenAiSseParser {
     usage: Usage,
     active_tools: BTreeSet<usize>,
     closed_tools: bool,
+    done_emitted: bool,
 }
 
 impl OpenAiSseParser {
@@ -452,6 +457,10 @@ impl OpenAiSseParser {
             return Ok(Vec::new());
         }
         if data == "[DONE]" {
+            if self.done_emitted {
+                return Ok(Vec::new());
+            }
+            self.done_emitted = true;
             let mut events = self.close_open_tools();
             let stop_reason = if self.active_tools.is_empty() {
                 StopReason::EndTurn
@@ -510,7 +519,10 @@ impl OpenAiSseParser {
                     }
                 }
             }
-            if let Some(finish) = choice.get("finish_reason").and_then(Value::as_str) {
+            if let Some(finish) = choice.get("finish_reason").and_then(Value::as_str)
+                && !self.done_emitted
+            {
+                self.done_emitted = true;
                 events.extend(self.close_open_tools());
                 events.push(CanonicalEvent::Usage(self.usage));
                 events.push(CanonicalEvent::Done {

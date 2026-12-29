@@ -31,7 +31,7 @@ covered_files:
   - src/main.rs
   - src/proxy/router.rs
   - src/session.rs
-covered_digest: "v5:sha256:e7d6489da587f23c6bd8a3e97b11eaeb3a91e46cd3b7488f5c8252ad6616a27f"
+covered_digest: "v5:sha256:1c9ed29d7fb6da8a4dfcddfbf60899165789b0e6a13c81cf25b529b22377abde"
 behavior_unverified: 0
 overrides_applied: 0
 human_verification:
@@ -144,7 +144,7 @@ No blockers (`0` blockers, `0` `unsafe`, `0` debt markers). Integration warnings
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `03-01..03-PLAN.md` `must_haves` + `03-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `03-01..03-PLAN.md` frontmatter
-**Automated checks:** `cargo test` (110/110), `node --test` (6/6), `cargo clippy --all-targets -- -D warnings` (pass)
+**Automated checks:** `cargo test` (110/110), `node --test` (7/7), `cargo clippy --all-targets -- -D warnings` (pass)
 **Human checks required:** 1 (live VS Code Copilot Chat host)
 
 ---

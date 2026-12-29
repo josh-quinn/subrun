@@ -27,7 +27,7 @@ Use this when untrusted AppVMs route through a dedicated `ProxyVM` running `subr
    sudo ./deploy/qubes/proxyvm-redirect.sh --port 8443 --iface vif+
    ```
 
-   Preview rules without modifying kernel tables via `--dry-run`, pick a backend via `--backend-mode nft|iptables`, and remove rules via `--flush`. The ruleset redirects `vif+` TCP port `443` to `:8443` and permits TCP `8443` only on `lo` and `vif+`, dropping ingress from other interfaces.
+   Preview rules without modifying kernel tables via `--dry-run`, pick a backend via `--backend-mode nft|iptables`, control IPv6 port-443 blocking via `--ipv6-mode drop|ignore` (default `drop`), and remove rules via `--flush`. The ruleset redirects IPv4 `vif+` TCP port `443` to `:8443`, permits TCP `8443` only on `lo` and `vif+` (dropping other ingress), and drops guest IPv6 TCP port `443` bypass traffic by default (`table ip6 subrun_proxy_v6` / `ip6tables` `SUBRUN_PROXY_V6`).
 
 3. Copy only the public `subrun-ca.pem` (never a bundle or private key) to each guest and install it:
 

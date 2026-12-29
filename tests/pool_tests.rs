@@ -319,6 +319,96 @@ fn config_validation_rejects_invalid_inputs_and_allows_self_pin_and_empty_pool()
     )
     .unwrap();
     assert_eq!(merged.pool, vec![BackendId::Claude, BackendId::Copilot]);
+
+    // Loopback-only vscode_lm.url validation and CLI override alias target re-validation.
+    for good_url in [
+        "http://127.0.0.1:4000/v1/chat/completions",
+        "http://localhost:4000/v1/chat/completions",
+        "http://[::1]:4000/v1/chat/completions",
+        "https://127.0.0.2/v1/chat/completions",
+    ] {
+        let cfg = SubrunConfig {
+            vscode_lm: subrun::config::VscodeLmConfig {
+                url: Some(good_url.to_owned()),
+                token: None,
+            },
+            ..SubrunConfig::default()
+        };
+        assert!(cfg.validate().is_ok(), "expected valid loopback url {good_url}");
+    }
+    for bad_url in [
+        "http://0.0.0.0:4000/v1/chat/completions",
+        "http://192.168.1.10:4000/v1/chat/completions",
+        "https://evil.example/v1/chat/completions",
+        "http://127.0.0.1@evil.example/v1/chat/completions",
+        "ftp://127.0.0.1:4000/v1/chat/completions",
+        "http://127.0.0.1:0/v1/chat/completions",
+    ] {
+        let cfg = SubrunConfig {
+            vscode_lm: subrun::config::VscodeLmConfig {
+                url: Some(bad_url.to_owned()),
+                token: None,
+            },
+            ..SubrunConfig::default()
+        };
+        assert!(cfg.validate().is_err(), "expected rejected non-loopback url {bad_url}");
+        assert!(
+            subrun::backend::vscode_lm::VscodeLmBackend::new(bad_url).is_err(),
+            "VscodeLmBackend::new must reject {bad_url}"
+        );
+    }
+
+    let alias_cfg = SubrunConfig {
+        pool: Vec::new(),
+        aliases: BTreeMap::from([(
+            "gpt-4o".to_owned(),
+            ModelAliasTarget {
+                backend: BackendId::Copilot,
+                model: "gpt-4o".to_owned(),
+            },
+        )]),
+        ..SubrunConfig::default()
+    };
+    assert!(
+        merge_runtime_config(Some(alias_cfg.clone()), Some(BackendId::Claude), None).is_err(),
+        "CLI --backend override excluding alias target must fail closed"
+    );
+    assert!(
+        merge_runtime_config(
+            Some(alias_cfg.clone()),
+            None,
+            Some(vec![BackendId::Claude, BackendId::Agy])
+        )
+        .is_err(),
+        "CLI --pool override excluding alias target must fail closed"
+    );
+    assert!(
+        merge_runtime_config(
+            Some(alias_cfg),
+            None,
+            Some(vec![BackendId::Claude, BackendId::Copilot])
+        )
+        .is_ok(),
+        "CLI --pool override containing alias target should succeed"
+    );
+
+    // OpenAiSseParser suppresses duplicate Done on trailing data: [DONE] after finish_reason.
+    let mut sse_parser = subrun::backend::vscode_lm::OpenAiSseParser::new();
+    let finish_events = sse_parser
+        .parse_line(
+            r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":5}}"#,
+        )
+        .unwrap();
+    assert!(
+        finish_events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::Done { stop_reason: StopReason::EndTurn }))
+    );
+    let trailing_done = sse_parser.parse_line("data: [DONE]").unwrap();
+    assert!(
+        trailing_done.is_empty(),
+        "trailing [DONE] after finish_reason must not emit duplicate Done, got: {trailing_done:?}"
+    );
 }
 
 #[test]

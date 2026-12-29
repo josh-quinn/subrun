@@ -621,20 +621,31 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
 fn sticky_key_for_request(req: &CanonicalRequest) -> Option<[u8; 32]> {
     let first = req.messages.first()?;
     let mut buf = Vec::new();
+    let push_bytes = |out: &mut Vec<u8>, bytes: &[u8]| {
+        out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        out.extend_from_slice(bytes);
+        out.push(b'\0');
+    };
+
+    push_bytes(&mut buf, req.model.as_bytes());
     match req.system.as_deref() {
-        Some(sys) => {
-            buf.extend_from_slice(&(sys.len() as u64).to_be_bytes());
-            buf.extend_from_slice(sys.as_bytes());
-        }
-        None => buf.extend_from_slice(&0u64.to_be_bytes()),
+        Some(sys) => push_bytes(&mut buf, sys.as_bytes()),
+        None => push_bytes(&mut buf, b""),
     }
-    buf.push(b'\0');
-    let role = first.role.label().as_bytes();
-    buf.extend_from_slice(&(role.len() as u64).to_be_bytes());
-    buf.extend_from_slice(role);
-    buf.push(b'\0');
-    buf.extend_from_slice(&(first.content.len() as u64).to_be_bytes());
-    buf.extend_from_slice(first.content.as_bytes());
+    buf.extend_from_slice(&(req.tools.len() as u64).to_be_bytes());
+    for tool in &req.tools {
+        push_bytes(&mut buf, tool.name.as_bytes());
+    }
+    match &req.output_format {
+        crate::domain::OutputFormat::Text => push_bytes(&mut buf, b"text"),
+        crate::domain::OutputFormat::JsonObject => push_bytes(&mut buf, b"json_object"),
+        crate::domain::OutputFormat::JsonSchema { name, .. } => {
+            push_bytes(&mut buf, b"json_schema");
+            push_bytes(&mut buf, name.as_bytes());
+        }
+    }
+    push_bytes(&mut buf, first.role.label().as_bytes());
+    push_bytes(&mut buf, first.content.as_bytes());
     Some(crate::hash::sha256(&buf))
 }
 
