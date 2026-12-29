@@ -30,6 +30,7 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 - Windows host support — explicitly excluded by user ("Don't care about windows for now")
 - Direct consumer OAuth token extraction or browser cookie scraping — high ToS/account-ban risk across Anthropic, Google, GitHub, and OpenAI (documented in [AI subscription proxy runner architectures.md](file:///Users/joshquinn/development/repos/reports/AI%20subscription%20proxy%20runner%20architectures.md))
 - Multi-user shared proxy gateway or credential reselling — violates provider intermediary policies; strict single-user local boundary only
+- Browser-extension / Electron WebView web-only subscription bridge — high ToS/account-ban risk and fragile DOM/API churn; covered instead by official CLI/ACP and VS Code `vscode.lm` backends
 
 ## Context
 
