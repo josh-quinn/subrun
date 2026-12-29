@@ -1,6 +1,7 @@
 use std::fmt;
 
 use clap::ValueEnum;
+use serde_json::Value;
 use thiserror::Error;
 
 /// Subscription runtime backend identifier.
@@ -102,10 +103,95 @@ impl CanonicalRole {
     }
 }
 
+/// Tool-bridging strategy for backends serving tool-calling requests (D-01).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, ValueEnum)]
+pub enum ToolBridgeMode {
+    #[default]
+    Auto,
+    Mcp,
+    Xml,
+}
+
+impl ToolBridgeMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Mcp => "mcp",
+            Self::Xml => "xml",
+        }
+    }
+}
+
+impl fmt::Display for ToolBridgeMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Canonical definition of a caller-supplied tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: Option<String>,
+    pub input_schema: Value,
+}
+
+/// Canonical tool-selection directive for a single turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ToolChoice {
+    #[default]
+    Auto,
+    None,
+    Required,
+    Tool(String),
+}
+
+/// Canonical structured tool invocation emitted by a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+/// Canonical result returned by the caller for a prior tool invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolResult {
+    pub tool_call_id: String,
+    pub content: String,
+    pub is_error: bool,
+}
+
+/// Canonical structured output requirement for a turn (TOOL-03).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    JsonObject,
+    JsonSchema {
+        name: String,
+        schema: Value,
+        strict: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalMessage {
     pub role: CanonicalRole,
     pub content: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub tool_result: Option<ToolResult>,
+}
+
+impl CanonicalMessage {
+    pub fn text(role: CanonicalRole, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_result: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +201,23 @@ pub struct CanonicalRequest {
     pub messages: Vec<CanonicalMessage>,
     pub stream: bool,
     pub max_tokens: Option<u32>,
+    pub tools: Vec<ToolDefinition>,
+    pub tool_choice: ToolChoice,
+    pub output_format: OutputFormat,
+}
+
+impl CanonicalRequest {
+    /// Returns active tool definitions for this turn after applying `tool_choice`.
+    ///
+    /// Empty `tools` or `ToolChoice::None` yields an empty slice so text-only turns
+    /// incur zero bridging overhead (D-04).
+    pub fn effective_tools(&self) -> Vec<&ToolDefinition> {
+        match &self.tool_choice {
+            ToolChoice::None => Vec::new(),
+            ToolChoice::Tool(name) => self.tools.iter().filter(|t| &t.name == name).collect(),
+            ToolChoice::Auto | ToolChoice::Required => self.tools.iter().collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -135,8 +238,29 @@ pub enum StopReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanonicalEvent {
     TextDelta(String),
+    ToolCallStart {
+        index: usize,
+        id: String,
+        name: String,
+    },
+    ToolCallDelta {
+        index: usize,
+        arguments_json: String,
+    },
+    ToolCallEnd {
+        index: usize,
+    },
     Usage(Usage),
-    Done { stop_reason: StopReason },
+    Done {
+        stop_reason: StopReason,
+    },
+}
+
+/// Content block kind currently active in a multi-block response stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    Text,
+    ToolCall,
 }
 
 /// Invalid state transition attempted on [`StreamPhase`].
@@ -148,40 +272,65 @@ pub enum StreamTransitionError {
     CannotAdvance(StreamPhase),
     #[error("cannot emit delta while in phase {0:?}")]
     CannotEmitDelta(StreamPhase),
+    #[error("expected active {expected:?} block while in phase {phase:?}")]
+    InvalidBlockKind {
+        expected: BlockKind,
+        phase: StreamPhase,
+    },
+    #[error("no active block to close while in phase {0:?}")]
+    NoActiveBlock(StreamPhase),
     #[error("stream is already closed")]
     AlreadyClosed,
 }
 
-/// Explicit state machine governing response stream lifecycle.
+/// Explicit state machine governing multi-block response stream lifecycle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StreamPhase {
     #[default]
     Pending,
     Streaming {
         block_idx: usize,
+        kind: BlockKind,
+    },
+    BetweenBlocks {
+        next_block_idx: usize,
     },
     Closed,
 }
 
 impl StreamPhase {
-    /// Transitions `Pending` -> `Streaming { block_idx: 0 }`.
+    /// Transitions `Pending` -> `Streaming { block_idx: 0, kind: BlockKind::Text }`.
     pub fn start_streaming(&mut self) -> Result<usize, StreamTransitionError> {
         match *self {
             Self::Pending => {
-                *self = Self::Streaming { block_idx: 0 };
+                *self = Self::Streaming {
+                    block_idx: 0,
+                    kind: BlockKind::Text,
+                };
                 Ok(0)
             }
             other => Err(StreamTransitionError::CannotStart(other)),
         }
     }
 
-    /// Transitions `Streaming { block_idx }` -> `Streaming { block_idx: block_idx + 1 }`.
+    /// Transitions `Streaming { block_idx, .. }` -> `Streaming { block_idx: block_idx + 1, kind: BlockKind::Text }`,
+    /// or `BetweenBlocks { next_block_idx }` -> `Streaming { block_idx: next_block_idx, kind: BlockKind::Text }`.
     pub fn advance_block(&mut self) -> Result<usize, StreamTransitionError> {
         match *self {
-            Self::Streaming { block_idx } => {
+            Self::Streaming { block_idx, .. } => {
                 let next = block_idx + 1;
-                *self = Self::Streaming { block_idx: next };
+                *self = Self::Streaming {
+                    block_idx: next,
+                    kind: BlockKind::Text,
+                };
                 Ok(next)
+            }
+            Self::BetweenBlocks { next_block_idx } => {
+                *self = Self::Streaming {
+                    block_idx: next_block_idx,
+                    kind: BlockKind::Text,
+                };
+                Ok(next_block_idx)
             }
             other => Err(StreamTransitionError::CannotAdvance(other)),
         }
@@ -189,25 +338,103 @@ impl StreamPhase {
 
     /// Validates that a text delta may be emitted, starting the first block if `Pending`.
     pub fn ensure_streaming(&mut self) -> Result<(usize, bool), StreamTransitionError> {
+        self.ensure_text_block()
+    }
+
+    /// Validates that a text delta may be emitted, opening a new `Text` block from `Pending`
+    /// or `BetweenBlocks`. Rejects active `ToolCall` blocks and `Closed` streams.
+    pub fn ensure_text_block(&mut self) -> Result<(usize, bool), StreamTransitionError> {
         match *self {
             Self::Pending => {
-                *self = Self::Streaming { block_idx: 0 };
+                *self = Self::Streaming {
+                    block_idx: 0,
+                    kind: BlockKind::Text,
+                };
                 Ok((0, true))
             }
-            Self::Streaming { block_idx } => Ok((block_idx, false)),
+            Self::BetweenBlocks { next_block_idx } => {
+                *self = Self::Streaming {
+                    block_idx: next_block_idx,
+                    kind: BlockKind::Text,
+                };
+                Ok((next_block_idx, true))
+            }
+            Self::Streaming {
+                block_idx,
+                kind: BlockKind::Text,
+            } => Ok((block_idx, false)),
+            Self::Streaming {
+                kind: BlockKind::ToolCall,
+                ..
+            } => Err(StreamTransitionError::InvalidBlockKind {
+                expected: BlockKind::Text,
+                phase: *self,
+            }),
             Self::Closed => Err(StreamTransitionError::CannotEmitDelta(Self::Closed)),
         }
     }
 
-    /// Transitions `Pending` or `Streaming` -> `Closed`.
+    /// Opens a new `ToolCall` block from `Pending` or `BetweenBlocks`.
+    pub fn start_tool_call_block(&mut self) -> Result<usize, StreamTransitionError> {
+        match *self {
+            Self::Pending => {
+                *self = Self::Streaming {
+                    block_idx: 0,
+                    kind: BlockKind::ToolCall,
+                };
+                Ok(0)
+            }
+            Self::BetweenBlocks { next_block_idx } => {
+                *self = Self::Streaming {
+                    block_idx: next_block_idx,
+                    kind: BlockKind::ToolCall,
+                };
+                Ok(next_block_idx)
+            }
+            other => Err(StreamTransitionError::CannotStart(other)),
+        }
+    }
+
+    /// Validates that a `ToolCall` block is currently active and returns its block index.
+    pub fn ensure_tool_call_block(&self) -> Result<usize, StreamTransitionError> {
+        match *self {
+            Self::Streaming {
+                block_idx,
+                kind: BlockKind::ToolCall,
+            } => Ok(block_idx),
+            Self::Streaming {
+                kind: BlockKind::Text,
+                ..
+            } => Err(StreamTransitionError::InvalidBlockKind {
+                expected: BlockKind::ToolCall,
+                phase: *self,
+            }),
+            other => Err(StreamTransitionError::CannotEmitDelta(other)),
+        }
+    }
+
+    /// Closes the currently streaming block and advances to `BetweenBlocks`.
+    pub fn close_active_block(&mut self) -> Result<usize, StreamTransitionError> {
+        match *self {
+            Self::Streaming { block_idx, .. } => {
+                *self = Self::BetweenBlocks {
+                    next_block_idx: block_idx + 1,
+                };
+                Ok(block_idx)
+            }
+            other => Err(StreamTransitionError::NoActiveBlock(other)),
+        }
+    }
+
+    /// Transitions `Pending`, `BetweenBlocks`, or `Streaming` -> `Closed`.
     /// Returns the open block index if a block was active.
     pub fn close(&mut self) -> Result<Option<usize>, StreamTransitionError> {
         match *self {
-            Self::Pending => {
+            Self::Pending | Self::BetweenBlocks { .. } => {
                 *self = Self::Closed;
                 Ok(None)
             }
-            Self::Streaming { block_idx } => {
+            Self::Streaming { block_idx, .. } => {
                 *self = Self::Closed;
                 Ok(Some(block_idx))
             }
@@ -225,8 +452,8 @@ impl StreamPhase {
 
     pub const fn active_block(self) -> Option<usize> {
         match self {
-            Self::Streaming { block_idx } => Some(block_idx),
-            Self::Pending | Self::Closed => None,
+            Self::Streaming { block_idx, .. } => Some(block_idx),
+            Self::Pending | Self::BetweenBlocks { .. } | Self::Closed => None,
         }
     }
 }

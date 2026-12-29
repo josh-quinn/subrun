@@ -1,12 +1,14 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 
 use bytes::Bytes;
 use futures_util::{Stream, stream};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
-use crate::domain::{BackendError, CanonicalEvent, StopReason, StreamTransitionError, Usage};
+use crate::domain::{
+    BackendError, CanonicalEvent, StopReason, StreamTransitionError, ToolCall, Usage,
+};
 
 pub fn format_sse_data(payload: &Value) -> String {
     format!("data: {payload}\n\n")
@@ -30,17 +32,61 @@ pub trait SseEncoder: Send + 'static {
     fn finish_frames(&mut self) -> Vec<String>;
 }
 
-/// Drains a backend event channel into a complete response tuple.
+/// Aggregated result drained from a backend event stream for non-streaming responses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CollectedResponse {
+    pub text: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub usage: Usage,
+    pub stop_reason: StopReason,
+}
+
+struct PartialToolCall {
+    id: String,
+    name: String,
+    arguments_json: String,
+}
+
+/// Drains a backend event channel into a [`CollectedResponse`].
 pub async fn collect_non_streaming(
     mut rx: mpsc::Receiver<Result<CanonicalEvent, BackendError>>,
-) -> Result<(String, Usage, StopReason), BackendError> {
+) -> Result<CollectedResponse, BackendError> {
     let mut text = String::new();
+    let mut partials: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
     let mut usage = Usage::default();
     let mut stop_reason = StopReason::EndTurn;
 
     while let Some(item) = rx.recv().await {
         match item? {
             CanonicalEvent::TextDelta(delta) => text.push_str(&delta),
+            CanonicalEvent::ToolCallStart { index, id, name } => {
+                partials.insert(
+                    index,
+                    PartialToolCall {
+                        id,
+                        name,
+                        arguments_json: String::new(),
+                    },
+                );
+            }
+            CanonicalEvent::ToolCallDelta {
+                index,
+                arguments_json,
+            } => {
+                let entry = partials.get_mut(&index).ok_or_else(|| {
+                    BackendError::Protocol(format!(
+                        "received tool call delta for unknown index {index}"
+                    ))
+                })?;
+                entry.arguments_json.push_str(&arguments_json);
+            }
+            CanonicalEvent::ToolCallEnd { index } => {
+                if !partials.contains_key(&index) {
+                    return Err(BackendError::Protocol(format!(
+                        "received tool call end for unknown index {index}"
+                    )));
+                }
+            }
             CanonicalEvent::Usage(u) => usage = u,
             CanonicalEvent::Done { stop_reason: sr } => {
                 stop_reason = sr;
@@ -49,7 +95,32 @@ pub async fn collect_non_streaming(
         }
     }
 
-    Ok((text, usage, stop_reason))
+    let mut tool_calls = Vec::with_capacity(partials.len());
+    for (index, partial) in partials {
+        let trimmed = partial.arguments_json.trim();
+        let arguments = if trimmed.is_empty() {
+            Value::Object(Map::new())
+        } else {
+            serde_json::from_str::<Value>(trimmed).map_err(|e| {
+                BackendError::Protocol(format!(
+                    "invalid JSON arguments for tool call '{}' (index {index}): {e}",
+                    partial.name
+                ))
+            })?
+        };
+        tool_calls.push(ToolCall {
+            id: partial.id,
+            name: partial.name,
+            arguments,
+        });
+    }
+
+    Ok(CollectedResponse {
+        text,
+        tool_calls,
+        usage,
+        stop_reason,
+    })
 }
 
 struct StreamState<E: SseEncoder> {

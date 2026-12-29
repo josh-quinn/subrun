@@ -1,9 +1,9 @@
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::domain::{
-    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, StopReason, StreamPhase,
-    StreamTransitionError, Usage,
+    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat, StopReason,
+    StreamPhase, StreamTransitionError, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
 };
 use crate::protocol::ProtocolError;
 use crate::protocol::sse::{SseEncoder, format_sse_data, format_sse_done};
@@ -18,6 +18,12 @@ struct RawOpenAiRequest {
     stream: bool,
     max_tokens: Option<u32>,
     max_completion_tokens: Option<u32>,
+    #[serde(default)]
+    tools: Option<Vec<Value>>,
+    #[serde(default)]
+    tool_choice: Option<Value>,
+    #[serde(default)]
+    response_format: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -25,6 +31,10 @@ struct RawOpenAiMessage {
     role: String,
     #[serde(default)]
     content: Value,
+    #[serde(default)]
+    tool_calls: Option<Value>,
+    #[serde(default)]
+    tool_call_id: Option<String>,
 }
 
 /// Parses an OpenAI `/v1/chat/completions` JSON body into a [`CanonicalRequest`].
@@ -35,6 +45,10 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
             "messages array must not be empty".to_owned(),
         ));
     }
+
+    let tools = parse_openai_tools(raw.tools)?;
+    let tool_choice = parse_openai_tool_choice(raw.tool_choice.as_ref(), &tools)?;
+    let output_format = parse_openai_response_format(raw.response_format.as_ref())?;
 
     let mut system_parts = Vec::new();
     let mut messages = Vec::new();
@@ -47,18 +61,36 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
                     system_parts.push(text);
                 }
             }
-            "user" => messages.push(CanonicalMessage {
-                role: CanonicalRole::User,
-                content: text,
-            }),
-            "assistant" => messages.push(CanonicalMessage {
-                role: CanonicalRole::Assistant,
-                content: text,
-            }),
-            "tool" => messages.push(CanonicalMessage {
-                role: CanonicalRole::Tool,
-                content: text,
-            }),
+            "user" => messages.push(CanonicalMessage::text(CanonicalRole::User, text)),
+            "assistant" => {
+                let tool_calls = parse_openai_assistant_tool_calls(msg.tool_calls.as_ref())?;
+                messages.push(CanonicalMessage {
+                    role: CanonicalRole::Assistant,
+                    content: text,
+                    tool_calls,
+                    tool_result: None,
+                });
+            }
+            "tool" => {
+                let tool_call_id = msg
+                    .tool_call_id
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| {
+                        ProtocolError::InvalidRequest(
+                            "tool message missing non-empty tool_call_id".to_owned(),
+                        )
+                    })?;
+                messages.push(CanonicalMessage {
+                    role: CanonicalRole::Tool,
+                    content: text.clone(),
+                    tool_calls: Vec::new(),
+                    tool_result: Some(ToolResult {
+                        tool_call_id,
+                        content: text,
+                        is_error: false,
+                    }),
+                });
+            }
             other => {
                 return Err(ProtocolError::InvalidRequest(format!(
                     "unsupported OpenAI message role: {other}"
@@ -84,7 +116,261 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
         messages,
         stream: raw.stream,
         max_tokens: raw.max_tokens.or(raw.max_completion_tokens),
+        tools,
+        tool_choice,
+        output_format,
     })
+}
+
+fn parse_openai_tools(raw_tools: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>, ProtocolError> {
+    let Some(items) = raw_tools else {
+        return Ok(Vec::new());
+    };
+    let mut tools = Vec::with_capacity(items.len());
+    for item in items {
+        let obj = item.as_object().ok_or_else(|| {
+            ProtocolError::InvalidRequest("OpenAI tool entry must be an object".to_owned())
+        })?;
+        if let Some(kind) = obj.get("type").and_then(Value::as_str)
+            && kind != "function"
+        {
+            return Err(ProtocolError::InvalidRequest(format!(
+                "unsupported OpenAI tool type: {kind}"
+            )));
+        }
+        let function = obj
+            .get("function")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                ProtocolError::InvalidRequest("OpenAI tool entry missing function object".to_owned())
+            })?;
+        let name = function
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| !n.trim().is_empty())
+            .ok_or_else(|| {
+                ProtocolError::InvalidRequest(
+                    "OpenAI tool definition missing non-empty function.name".to_owned(),
+                )
+            })?
+            .to_owned();
+        let description = match function.get("description") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "OpenAI tool '{name}' description must be a string"
+                )));
+            }
+        };
+        let input_schema = match function.get("parameters") {
+            None | Some(Value::Null) => json!({ "type": "object", "properties": {} }),
+            Some(v @ Value::Object(_)) => v.clone(),
+            Some(_) => {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "OpenAI tool '{name}' parameters must be a JSON object"
+                )));
+            }
+        };
+        tools.push(ToolDefinition {
+            name,
+            description,
+            input_schema,
+        });
+    }
+    Ok(tools)
+}
+
+fn parse_openai_tool_choice(
+    raw: Option<&Value>,
+    tools: &[ToolDefinition],
+) -> Result<ToolChoice, ProtocolError> {
+    let choice = match raw {
+        None | Some(Value::Null) => ToolChoice::Auto,
+        Some(Value::String(s)) => match s.as_str() {
+            "auto" => ToolChoice::Auto,
+            "none" => ToolChoice::None,
+            "required" => ToolChoice::Required,
+            other => {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "unsupported OpenAI tool_choice: {other}"
+                )));
+            }
+        },
+        Some(Value::Object(obj)) => {
+            if obj.get("type").and_then(Value::as_str) != Some("function") {
+                return Err(ProtocolError::InvalidRequest(
+                    "forced OpenAI tool_choice must have type \"function\"".to_owned(),
+                ));
+            }
+            let name = obj
+                .get("function")
+                .and_then(Value::as_object)
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .filter(|n| !n.trim().is_empty())
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "forced OpenAI tool_choice missing non-empty function.name".to_owned(),
+                    )
+                })?;
+            ToolChoice::Tool(name.to_owned())
+        }
+        Some(other) => {
+            return Err(ProtocolError::InvalidRequest(format!(
+                "unsupported OpenAI tool_choice type: {other}"
+            )));
+        }
+    };
+
+    if let ToolChoice::Tool(ref name) = choice
+        && !tools.iter().any(|t| &t.name == name)
+    {
+        return Err(ProtocolError::InvalidRequest(format!(
+            "tool_choice references unknown tool: {name}"
+        )));
+    }
+    Ok(choice)
+}
+
+fn parse_openai_assistant_tool_calls(raw: Option<&Value>) -> Result<Vec<ToolCall>, ProtocolError> {
+    let items = match raw {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => {
+            return Err(ProtocolError::InvalidRequest(
+                "assistant tool_calls must be an array".to_owned(),
+            ));
+        }
+    };
+
+    let mut calls = Vec::with_capacity(items.len());
+    for item in items {
+        let obj = item.as_object().ok_or_else(|| {
+            ProtocolError::InvalidRequest("assistant tool_call entry must be an object".to_owned())
+        })?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                ProtocolError::InvalidRequest(
+                    "assistant tool_call missing non-empty id".to_owned(),
+                )
+            })?
+            .to_owned();
+        if let Some(kind) = obj.get("type").and_then(Value::as_str)
+            && kind != "function"
+        {
+            return Err(ProtocolError::InvalidRequest(format!(
+                "unsupported OpenAI tool_call type: {kind}"
+            )));
+        }
+        let function = obj
+            .get("function")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                ProtocolError::InvalidRequest(
+                    "assistant tool_call missing function object".to_owned(),
+                )
+            })?;
+        let name = function
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| !n.trim().is_empty())
+            .ok_or_else(|| {
+                ProtocolError::InvalidRequest(
+                    "assistant tool_call missing non-empty function.name".to_owned(),
+                )
+            })?
+            .to_owned();
+        let arguments = match function.get("arguments") {
+            None | Some(Value::Null) => Value::Object(Map::new()),
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    Value::Object(Map::new())
+                } else {
+                    serde_json::from_str::<Value>(trimmed).map_err(|e| {
+                        ProtocolError::InvalidRequest(format!(
+                            "assistant tool_call '{name}' arguments must be valid JSON: {e}"
+                        ))
+                    })?
+                }
+            }
+            Some(_) => {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "assistant tool_call '{name}' arguments must be a JSON string"
+                )));
+            }
+        };
+        calls.push(ToolCall {
+            id,
+            name,
+            arguments,
+        });
+    }
+    Ok(calls)
+}
+
+fn parse_openai_response_format(raw: Option<&Value>) -> Result<OutputFormat, ProtocolError> {
+    let Some(val) = raw else {
+        return Ok(OutputFormat::Text);
+    };
+    if val.is_null() {
+        return Ok(OutputFormat::Text);
+    }
+    let obj = val.as_object().ok_or_else(|| {
+        ProtocolError::InvalidRequest("response_format must be an object".to_owned())
+    })?;
+    match obj.get("type").and_then(Value::as_str) {
+        Some("text") => Ok(OutputFormat::Text),
+        Some("json_object") => Ok(OutputFormat::JsonObject),
+        Some("json_schema") => {
+            let schema_obj = obj
+                .get("json_schema")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "response_format json_schema missing json_schema object".to_owned(),
+                    )
+                })?;
+            let name = schema_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| !n.trim().is_empty())
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "response_format.json_schema missing non-empty name".to_owned(),
+                    )
+                })?
+                .to_owned();
+            let schema = schema_obj
+                .get("schema")
+                .filter(|v| v.is_object())
+                .cloned()
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "response_format.json_schema missing object schema".to_owned(),
+                    )
+                })?;
+            let strict = schema_obj
+                .get("strict")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(OutputFormat::JsonSchema {
+                name,
+                schema,
+                strict,
+            })
+        }
+        Some(other) => Err(ProtocolError::InvalidRequest(format!(
+            "unsupported OpenAI response_format type: {other}"
+        ))),
+        None => Err(ProtocolError::InvalidRequest(
+            "response_format missing type".to_owned(),
+        )),
+    }
 }
 
 fn extract_openai_content(content: &Value) -> Result<String, ProtocolError> {
@@ -122,9 +408,42 @@ pub fn encode_non_streaming_response(
     model: &str,
     created: u64,
     text: String,
+    tool_calls: Vec<ToolCall>,
     usage: Usage,
     stop_reason: StopReason,
 ) -> Value {
+    let message = if tool_calls.is_empty() {
+        json!({
+            "role": "assistant",
+            "content": text,
+        })
+    } else {
+        let content = if text.is_empty() {
+            Value::Null
+        } else {
+            Value::String(text)
+        };
+        let encoded_calls: Vec<Value> = tool_calls
+            .into_iter()
+            .map(|tc| {
+                let args = serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".to_owned());
+                json!({
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": args,
+                    }
+                })
+            })
+            .collect();
+        json!({
+            "role": "assistant",
+            "content": content,
+            "tool_calls": encoded_calls,
+        })
+    };
+
     json!({
         "id": id,
         "object": "chat.completion",
@@ -132,10 +451,7 @@ pub fn encode_non_streaming_response(
         "model": model,
         "choices": [{
             "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": text,
-            },
+            "message": message,
             "finish_reason": stop_reason_str(stop_reason),
         }],
         "usage": {
@@ -192,18 +508,75 @@ impl OpenAiStreamEncoder {
         format_sse_data(&payload)
     }
 
-    pub fn encode_event(&mut self, event: CanonicalEvent) -> Result<Vec<String>, StreamTransitionError> {
+    pub fn encode_event(
+        &mut self,
+        event: CanonicalEvent,
+    ) -> Result<Vec<String>, StreamTransitionError> {
         match event {
             CanonicalEvent::TextDelta(text) => {
-                let (_, started) = self.phase.ensure_streaming()?;
-                let mut out = Vec::with_capacity(if started { 2 } else { 1 });
-                if started {
-                    out.push(self.chunk(json!({ "role": "assistant", "content": "" }), Value::Null, false));
+                let is_first = matches!(self.phase, StreamPhase::Pending);
+                let _ = self.phase.ensure_text_block()?;
+                let mut out = Vec::with_capacity(if is_first { 2 } else { 1 });
+                if is_first {
+                    out.push(self.chunk(
+                        json!({ "role": "assistant", "content": "" }),
+                        Value::Null,
+                        false,
+                    ));
                 }
                 if !text.is_empty() {
                     out.push(self.chunk(json!({ "content": text }), Value::Null, false));
                 }
                 Ok(out)
+            }
+            CanonicalEvent::ToolCallStart { index, id, name } => {
+                let is_first = matches!(self.phase, StreamPhase::Pending);
+                if self.phase.is_streaming() {
+                    let _ = self.phase.close_active_block()?;
+                }
+                let _ = self.phase.start_tool_call_block()?;
+                let mut delta = json!({
+                    "tool_calls": [{
+                        "index": index,
+                        "id": id,
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": "",
+                        }
+                    }]
+                });
+                if is_first {
+                    delta["role"] = json!("assistant");
+                    delta["content"] = Value::Null;
+                }
+                Ok(vec![self.chunk(delta, Value::Null, false)])
+            }
+            CanonicalEvent::ToolCallDelta {
+                index,
+                arguments_json,
+            } => {
+                let _ = self.phase.ensure_tool_call_block()?;
+                if arguments_json.is_empty() {
+                    return Ok(Vec::new());
+                }
+                Ok(vec![self.chunk(
+                    json!({
+                        "tool_calls": [{
+                            "index": index,
+                            "function": {
+                                "arguments": arguments_json,
+                            }
+                        }]
+                    }),
+                    Value::Null,
+                    false,
+                )])
+            }
+            CanonicalEvent::ToolCallEnd { index: _ } => {
+                let _ = self.phase.ensure_tool_call_block()?;
+                let _ = self.phase.close_active_block()?;
+                Ok(Vec::new())
             }
             CanonicalEvent::Usage(usage) => {
                 self.usage = usage;

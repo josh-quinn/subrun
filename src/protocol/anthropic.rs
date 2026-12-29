@@ -2,8 +2,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::domain::{
-    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, StopReason, StreamPhase,
-    StreamTransitionError, Usage,
+    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat, StopReason,
+    StreamPhase, StreamTransitionError, ToolChoice, Usage,
 };
 use crate::protocol::ProtocolError;
 use crate::protocol::sse::{SseEncoder, format_sse_event};
@@ -51,7 +51,7 @@ pub fn parse_messages_request(body: &[u8]) -> Result<CanonicalRequest, ProtocolE
             }
         };
         let content = extract_anthropic_content(&msg.content)?;
-        messages.push(CanonicalMessage { role, content });
+        messages.push(CanonicalMessage::text(role, content));
     }
 
     let model = raw
@@ -65,6 +65,9 @@ pub fn parse_messages_request(body: &[u8]) -> Result<CanonicalRequest, ProtocolE
         messages,
         stream: raw.stream,
         max_tokens: raw.max_tokens,
+        tools: Vec::new(),
+        tool_choice: ToolChoice::Auto,
+        output_format: OutputFormat::Text,
     })
 }
 
@@ -255,6 +258,9 @@ impl AnthropicStreamEncoder {
                 }
                 Ok(out)
             }
+            CanonicalEvent::ToolCallStart { .. }
+            | CanonicalEvent::ToolCallDelta { .. }
+            | CanonicalEvent::ToolCallEnd { .. } => Ok(Vec::new()),
             CanonicalEvent::Usage(usage) => {
                 self.usage = usage;
                 Ok(Vec::new())

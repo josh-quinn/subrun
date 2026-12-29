@@ -2,10 +2,13 @@ use subrun::backend::acp::{AcpLineAction, parse_acp_line};
 use subrun::backend::claude_cli::ClaudeStreamParser;
 use subrun::backend::render_prompt;
 use subrun::backend::vscode_lm::parse_openai_sse_line;
+use serde_json::json;
 use subrun::domain::{
-    BackendError, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, StopReason,
-    StreamPhase, StreamTransitionError, TargetHost, Usage,
+    BackendError, BlockKind, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole,
+    OutputFormat, StopReason, StreamPhase, StreamTransitionError, TargetHost, ToolCall, ToolChoice,
+    Usage,
 };
+use subrun::protocol::ProtocolError;
 use subrun::launcher::build_child_env;
 use subrun::protocol::anthropic::{
     AnthropicStreamEncoder, encode_non_streaming_response as anthropic_non_streaming,
@@ -46,7 +49,13 @@ fn stream_phase_enforces_valid_transitions() {
     assert_eq!(phase.advance_block(), Err(StreamTransitionError::CannotAdvance(StreamPhase::Pending)));
     assert_eq!(phase.start_streaming(), Ok(0));
     assert_eq!(phase.active_block(), Some(0));
-    assert_eq!(phase.start_streaming(), Err(StreamTransitionError::CannotStart(StreamPhase::Streaming { block_idx: 0 })));
+    assert_eq!(
+        phase.start_streaming(),
+        Err(StreamTransitionError::CannotStart(StreamPhase::Streaming {
+            block_idx: 0,
+            kind: BlockKind::Text,
+        }))
+    );
     assert_eq!(phase.advance_block(), Ok(1));
     assert_eq!(phase.close(), Ok(Some(1)));
     assert!(phase.is_closed());
@@ -56,6 +65,55 @@ fn stream_phase_enforces_valid_transitions() {
     let mut empty = StreamPhase::Pending;
     assert_eq!(empty.close(), Ok(None));
     assert!(empty.is_closed());
+}
+
+#[test]
+fn stream_phase_enforces_multi_block_tool_transitions() {
+    let mut phase = StreamPhase::Pending;
+    assert_eq!(phase.ensure_text_block(), Ok((0, true)));
+    assert_eq!(
+        phase.start_tool_call_block(),
+        Err(StreamTransitionError::CannotStart(StreamPhase::Streaming {
+            block_idx: 0,
+            kind: BlockKind::Text,
+        }))
+    );
+    assert_eq!(
+        phase.ensure_tool_call_block(),
+        Err(StreamTransitionError::InvalidBlockKind {
+            expected: BlockKind::ToolCall,
+            phase: StreamPhase::Streaming {
+                block_idx: 0,
+                kind: BlockKind::Text,
+            },
+        })
+    );
+    assert_eq!(phase.close_active_block(), Ok(0));
+    assert_eq!(
+        phase,
+        StreamPhase::BetweenBlocks { next_block_idx: 1 }
+    );
+    assert_eq!(phase.start_tool_call_block(), Ok(1));
+    assert_eq!(
+        phase.ensure_text_block(),
+        Err(StreamTransitionError::InvalidBlockKind {
+            expected: BlockKind::Text,
+            phase: StreamPhase::Streaming {
+                block_idx: 1,
+                kind: BlockKind::ToolCall,
+            },
+        })
+    );
+    assert_eq!(phase.ensure_tool_call_block(), Ok(1));
+    assert_eq!(phase.close_active_block(), Ok(1));
+    assert_eq!(phase.start_tool_call_block(), Ok(2));
+    assert_eq!(phase.close_active_block(), Ok(2));
+    assert_eq!(phase.close(), Ok(None));
+    assert!(phase.is_closed());
+    assert_eq!(
+        phase.close_active_block(),
+        Err(StreamTransitionError::NoActiveBlock(StreamPhase::Closed))
+    );
 }
 
 #[test]
@@ -144,6 +202,7 @@ fn openai_stream_and_json_encoding() {
         "gpt-4o",
         42,
         "Hello".to_owned(),
+        Vec::new(),
         Usage {
             input_tokens: 3,
             output_tokens: 2,
@@ -337,12 +396,367 @@ fn connect_parser_and_env_builder_and_prompt_renderer() {
     let single = CanonicalRequest {
         model: "gpt-4o".to_owned(),
         system: None,
-        messages: vec![CanonicalMessage {
-            role: CanonicalRole::User,
-            content: "Hello".to_owned(),
-        }],
+        messages: vec![CanonicalMessage::text(CanonicalRole::User, "Hello")],
         stream: false,
         max_tokens: None,
+        tools: Vec::new(),
+        tool_choice: ToolChoice::Auto,
+        output_format: OutputFormat::Text,
     };
     assert_eq!(render_prompt(&single), "Hello");
+}
+
+#[test]
+fn openai_parses_tools_choices_tool_messages_and_response_format() {
+    let body = serde_json::to_vec(&json!({
+        "model": "gpt-4o",
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "description": "Lookup weather",
+                    "parameters": {
+                        "type": "object",
+                        "properties": { "city": { "type": "string" } },
+                        "required": ["city"]
+                    }
+                }
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "add_numbers",
+                    "parameters": {
+                        "type": "object",
+                        "properties": { "a": { "type": "number" }, "b": { "type": "number" } }
+                    }
+                }
+            }
+        ],
+        "tool_choice": {
+            "type": "function",
+            "function": { "name": "get_weather" }
+        },
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "weather_report",
+                "strict": true,
+                "schema": { "type": "object", "required": ["city"] }
+            }
+        },
+        "messages": [
+            { "role": "user", "content": "Weather in Dublin?" },
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_abc",
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "arguments": "{\"city\":\"Dublin\"}"
+                    }
+                }]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_abc",
+                "content": "15C rainy"
+            }
+        ]
+    }))
+    .unwrap();
+
+    let req = parse_chat_completion_request(&body).unwrap();
+    assert_eq!(req.tools.len(), 2);
+    assert_eq!(req.tool_choice, ToolChoice::Tool("get_weather".to_owned()));
+    assert_eq!(
+        req.effective_tools()
+            .into_iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["get_weather"]
+    );
+    assert_eq!(
+        req.output_format,
+        OutputFormat::JsonSchema {
+            name: "weather_report".to_owned(),
+            schema: json!({ "type": "object", "required": ["city"] }),
+            strict: true,
+        }
+    );
+    assert_eq!(req.messages[1].tool_calls.len(), 1);
+    assert_eq!(req.messages[1].tool_calls[0].id, "call_abc");
+    assert_eq!(req.messages[1].tool_calls[0].name, "get_weather");
+    assert_eq!(
+        req.messages[1].tool_calls[0].arguments,
+        json!({ "city": "Dublin" })
+    );
+    let tr = req.messages[2].tool_result.as_ref().unwrap();
+    assert_eq!(tr.tool_call_id, "call_abc");
+    assert_eq!(tr.content, "15C rainy");
+    assert!(!tr.is_error);
+
+    let mut none_req = req.clone();
+    none_req.tool_choice = ToolChoice::None;
+    assert!(none_req.effective_tools().is_empty());
+
+    let mut req_choice = req;
+    req_choice.tool_choice = ToolChoice::Required;
+    assert_eq!(req_choice.effective_tools().len(), 2);
+
+    let json_obj_body = serde_json::to_vec(&json!({
+        "model": "gpt-4o",
+        "tool_choice": "auto",
+        "response_format": { "type": "json_object" },
+        "messages": [{ "role": "user", "content": "Return JSON" }]
+    }))
+    .unwrap();
+    let json_obj_req = parse_chat_completion_request(&json_obj_body).unwrap();
+    assert_eq!(json_obj_req.output_format, OutputFormat::JsonObject);
+    assert!(json_obj_req.effective_tools().is_empty());
+}
+
+#[test]
+fn openai_rejects_invalid_tool_definitions_and_choices() {
+    let missing_name = serde_json::to_vec(&json!({
+        "messages": [{ "role": "user", "content": "hi" }],
+        "tools": [{ "type": "function", "function": {} }]
+    }))
+    .unwrap();
+    assert!(matches!(
+        parse_chat_completion_request(&missing_name),
+        Err(ProtocolError::InvalidRequest(_))
+    ));
+
+    let bad_forced_choice = serde_json::to_vec(&json!({
+        "messages": [{ "role": "user", "content": "hi" }],
+        "tools": [{ "type": "function", "function": { "name": "ping" } }],
+        "tool_choice": { "type": "function", "function": {} }
+    }))
+    .unwrap();
+    assert!(matches!(
+        parse_chat_completion_request(&bad_forced_choice),
+        Err(ProtocolError::InvalidRequest(_))
+    ));
+
+    let unknown_forced_choice = serde_json::to_vec(&json!({
+        "messages": [{ "role": "user", "content": "hi" }],
+        "tools": [{ "type": "function", "function": { "name": "ping" } }],
+        "tool_choice": { "type": "function", "function": { "name": "missing_tool" } }
+    }))
+    .unwrap();
+    assert!(matches!(
+        parse_chat_completion_request(&unknown_forced_choice),
+        Err(ProtocolError::InvalidRequest(_))
+    ));
+
+    let bad_assistant_args = serde_json::to_vec(&json!({
+        "messages": [
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": { "name": "ping", "arguments": "{not-json" }
+                }]
+            }
+        ]
+    }))
+    .unwrap();
+    assert!(matches!(
+        parse_chat_completion_request(&bad_assistant_args),
+        Err(ProtocolError::InvalidRequest(_))
+    ));
+
+    let missing_tool_call_id = serde_json::to_vec(&json!({
+        "messages": [{ "role": "tool", "content": "ok" }]
+    }))
+    .unwrap();
+    assert!(matches!(
+        parse_chat_completion_request(&missing_tool_call_id),
+        Err(ProtocolError::InvalidRequest(_))
+    ));
+}
+
+#[tokio::test]
+async fn openai_stream_and_collected_response_encode_parallel_tool_calls() {
+    let mut enc = OpenAiStreamEncoder::new("chatcmpl-t".to_owned(), "gpt-4o".to_owned(), 7);
+    let intro = enc
+        .encode_event(CanonicalEvent::TextDelta("Checking ".to_owned()))
+        .unwrap();
+    assert!(intro[0].contains("\"role\":\"assistant\""));
+
+    let tc0_start = enc
+        .encode_event(CanonicalEvent::ToolCallStart {
+            index: 0,
+            id: "call_0".to_owned(),
+            name: "get_weather".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(tc0_start.len(), 1);
+    let tc0_val: serde_json::Value =
+        serde_json::from_str(tc0_start[0].strip_prefix("data: ").unwrap().trim()).unwrap();
+    assert!(tc0_val["choices"][0]["delta"].get("role").is_none());
+    assert_eq!(
+        tc0_val["choices"][0]["delta"]["tool_calls"][0],
+        json!({
+            "index": 0,
+            "id": "call_0",
+            "type": "function",
+            "function": { "name": "get_weather", "arguments": "" }
+        })
+    );
+
+    let tc0_delta = enc
+        .encode_event(CanonicalEvent::ToolCallDelta {
+            index: 0,
+            arguments_json: "{\"city\":\"Dublin\"}".to_owned(),
+        })
+        .unwrap();
+    let tc0_dval: serde_json::Value =
+        serde_json::from_str(tc0_delta[0].strip_prefix("data: ").unwrap().trim()).unwrap();
+    assert_eq!(tc0_dval["choices"][0]["delta"]["tool_calls"][0]["index"], 0);
+    assert_eq!(
+        tc0_dval["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
+        "{\"city\":\"Dublin\"}"
+    );
+    assert!(
+        enc.encode_event(CanonicalEvent::ToolCallEnd { index: 0 })
+            .unwrap()
+            .is_empty()
+    );
+
+    let tc1_start = enc
+        .encode_event(CanonicalEvent::ToolCallStart {
+            index: 1,
+            id: "call_1".to_owned(),
+            name: "add_numbers".to_owned(),
+        })
+        .unwrap();
+    let tc1_val: serde_json::Value =
+        serde_json::from_str(tc1_start[0].strip_prefix("data: ").unwrap().trim()).unwrap();
+    assert_eq!(tc1_val["choices"][0]["delta"]["tool_calls"][0]["index"], 1);
+    assert_eq!(
+        tc1_val["choices"][0]["delta"]["tool_calls"][0]["id"],
+        "call_1"
+    );
+    let _ = enc
+        .encode_event(CanonicalEvent::ToolCallEnd { index: 1 })
+        .unwrap();
+    let done = enc
+        .encode_event(CanonicalEvent::Done {
+            stop_reason: StopReason::ToolUse,
+        })
+        .unwrap();
+    assert!(done[0].contains("\"finish_reason\":\"tool_calls\""));
+    assert_eq!(done[1], "data: [DONE]\n\n");
+
+    // Verify tool-only stream emits role: "assistant" on first ToolCallStart with index 0.
+    let mut tool_only_enc =
+        OpenAiStreamEncoder::new("chatcmpl-only".to_owned(), "gpt-4o".to_owned(), 8);
+    let first_call = tool_only_enc
+        .encode_event(CanonicalEvent::ToolCallStart {
+            index: 0,
+            id: "call_x".to_owned(),
+            name: "ping".to_owned(),
+        })
+        .unwrap();
+    let first_val: serde_json::Value =
+        serde_json::from_str(first_call[0].strip_prefix("data: ").unwrap().trim()).unwrap();
+    assert_eq!(first_val["choices"][0]["delta"]["role"], "assistant");
+    assert_eq!(first_val["choices"][0]["delta"]["content"], json!(null));
+    assert_eq!(
+        first_val["choices"][0]["delta"]["tool_calls"][0]["index"],
+        0
+    );
+
+    // Verify collect_non_streaming aggregates parallel calls and defaults empty args to {}.
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tx.send(Ok(CanonicalEvent::ToolCallStart {
+        index: 0,
+        id: "call_0".to_owned(),
+        name: "get_weather".to_owned(),
+    }))
+    .await
+    .unwrap();
+    tx.send(Ok(CanonicalEvent::ToolCallDelta {
+        index: 0,
+        arguments_json: "{\"city\":".to_owned(),
+    }))
+    .await
+    .unwrap();
+    tx.send(Ok(CanonicalEvent::ToolCallDelta {
+        index: 0,
+        arguments_json: "\"Cork\"}".to_owned(),
+    }))
+    .await
+    .unwrap();
+    tx.send(Ok(CanonicalEvent::ToolCallEnd { index: 0 }))
+        .await
+        .unwrap();
+    tx.send(Ok(CanonicalEvent::ToolCallStart {
+        index: 1,
+        id: "call_1".to_owned(),
+        name: "noop".to_owned(),
+    }))
+    .await
+    .unwrap();
+    tx.send(Ok(CanonicalEvent::ToolCallEnd { index: 1 }))
+        .await
+        .unwrap();
+    tx.send(Ok(CanonicalEvent::Usage(Usage {
+        input_tokens: 11,
+        output_tokens: 6,
+    })))
+    .await
+    .unwrap();
+    tx.send(Ok(CanonicalEvent::Done {
+        stop_reason: StopReason::ToolUse,
+    }))
+    .await
+    .unwrap();
+    drop(tx);
+
+    let collected = subrun::protocol::sse::collect_non_streaming(rx)
+        .await
+        .unwrap();
+    assert_eq!(
+        collected.tool_calls,
+        vec![
+            ToolCall {
+                id: "call_0".to_owned(),
+                name: "get_weather".to_owned(),
+                arguments: json!({ "city": "Cork" }),
+            },
+            ToolCall {
+                id: "call_1".to_owned(),
+                name: "noop".to_owned(),
+                arguments: json!({}),
+            },
+        ]
+    );
+
+    let resp = openai_non_streaming(
+        "chatcmpl-t",
+        "gpt-4o",
+        7,
+        collected.text,
+        collected.tool_calls,
+        collected.usage,
+        collected.stop_reason,
+    );
+    assert_eq!(resp["choices"][0]["message"]["content"], json!(null));
+    assert_eq!(resp["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(
+        resp["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
+        "{\"city\":\"Cork\"}"
+    );
+    assert_eq!(
+        resp["choices"][0]["message"]["tool_calls"][1]["function"]["arguments"],
+        "{}"
+    );
 }

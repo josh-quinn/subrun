@@ -87,13 +87,14 @@ async fn handle_openai_chat<B: Backend + 'static>(
         sse_response(event_stream_to_sse(rx, encoder))
     } else {
         match collect_non_streaming(rx).await {
-            Ok((text, usage, stop_reason)) => Json(openai::encode_non_streaming_response(
+            Ok(collected) => Json(openai::encode_non_streaming_response(
                 &id,
                 &model,
                 created,
-                text,
-                usage,
-                stop_reason,
+                collected.text,
+                collected.tool_calls,
+                collected.usage,
+                collected.stop_reason,
             ))
             .into_response(),
             Err(err) => backend_error_response(ProviderProtocol::OpenAiChat, err),
@@ -131,12 +132,12 @@ async fn handle_anthropic_messages<B: Backend + 'static>(
         sse_response(event_stream_to_sse(rx, encoder))
     } else {
         match collect_non_streaming(rx).await {
-            Ok((text, usage, stop_reason)) => Json(anthropic::encode_non_streaming_response(
+            Ok(collected) => Json(anthropic::encode_non_streaming_response(
                 &id,
                 &model,
-                text,
-                usage,
-                stop_reason,
+                collected.text,
+                collected.usage,
+                collected.stop_reason,
             ))
             .into_response(),
             Err(err) => backend_error_response(ProviderProtocol::AnthropicMessages, err),
