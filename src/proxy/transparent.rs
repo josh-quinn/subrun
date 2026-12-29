@@ -200,10 +200,10 @@ pub async fn serve_transparent_with_config_and_diagnostics(
                 let config = config.clone();
                 let diagnostics = Arc::clone(&diagnostics);
                 tokio::spawn(async move {
-                    if let Err(err) = handle_transparent_connection(
+                    if let Err(err) = handle_transparent_stream(
                         stream,
-                        peer,
-                        local_addr,
+                        peer.to_string(),
+                        Some(local_addr),
                         ca,
                         router,
                         config,
@@ -219,15 +219,22 @@ pub async fn serve_transparent_with_config_and_diagnostics(
     }
 }
 
-async fn handle_transparent_connection(
-    mut stream: TcpStream,
-    peer: SocketAddr,
-    local_addr: SocketAddr,
+/// Handles one transparent TLS SNI session over any bidirectional async stream.
+///
+/// Passing `local_addr: None` (for Unix sockets) skips only the self-listener port check while
+/// keeping `is_blocked_passthrough_ip` SSRF filtering active.
+pub(crate) async fn handle_transparent_stream<S>(
+    mut stream: S,
+    peer_label: String,
+    local_addr: Option<SocketAddr>,
     ca: Arc<CertificateAuthority>,
     router: Router,
     config: TransparentConfig,
     diagnostics: Option<Arc<TlsDiagnostics>>,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let deadline = Instant::now() + config.read_timeout;
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
@@ -235,7 +242,7 @@ async fn handle_transparent_connection(
     let sni = loop {
         let remaining_cap = MAX_CLIENT_HELLO_WIRE_BYTES.saturating_sub(buf.len());
         if remaining_cap == 0 {
-            debug!(peer = %peer, "transparent ClientHello exceeded wire buffer cap");
+            debug!(peer = %peer_label, "transparent ClientHello exceeded wire buffer cap");
             return Ok(());
         }
         let max_read = chunk.len().min(remaining_cap);
@@ -245,7 +252,7 @@ async fn handle_transparent_connection(
             Ok(Ok(n)) => n,
             Ok(Err(err)) => return Err(err),
             Err(_) => {
-                debug!(peer = %peer, "transparent ClientHello read timed out");
+                debug!(peer = %peer_label, "transparent ClientHello read timed out");
                 return Ok(());
             }
         };
@@ -255,37 +262,40 @@ async fn handle_transparent_connection(
             SniParseResult::Found(host) => break host,
             SniParseResult::NeedMoreBytes => continue,
             SniParseResult::NotTls => {
-                debug!(peer = %peer, "closing non-TLS transparent connection");
+                debug!(peer = %peer_label, "closing non-TLS transparent connection");
                 return Ok(());
             }
             SniParseResult::MissingSni => {
-                debug!(peer = %peer, "closing transparent connection without SNI");
+                debug!(peer = %peer_label, "closing transparent connection without SNI");
                 return Ok(());
             }
             SniParseResult::Malformed(reason) => {
-                debug!(peer = %peer, reason, "closing malformed transparent ClientHello");
+                debug!(peer = %peer_label, reason, "closing malformed transparent ClientHello");
                 return Ok(());
             }
         }
     };
 
     if let Some(target_host) = TargetHost::parse(&sni) {
-        debug!(peer = %peer, host = %target_host, "transparently intercepting allowlisted AI host");
+        debug!(peer = %peer_label, host = %target_host, "transparently intercepting allowlisted AI host");
         let prefixed = PrefixedStream::new(buf, stream);
         return serve_tls_with_router(prefixed, ca, target_host, router, diagnostics).await;
     }
 
-    debug!(peer = %peer, host = %sni, "tunneling non-AI transparent SNI host untouched");
+    debug!(peer = %peer_label, host = %sni, "tunneling non-AI transparent SNI host untouched");
     passthrough_tcp(stream, buf, &sni, local_addr, &config).await
 }
 
-async fn passthrough_tcp(
-    stream: TcpStream,
+async fn passthrough_tcp<S>(
+    stream: S,
     prefix: Vec<u8>,
     sni: &str,
-    local_addr: SocketAddr,
+    local_addr: Option<SocketAddr>,
     config: &TransparentConfig,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let target_addr = resolve_passthrough_target(sni, local_addr, config).await?;
     let mut upstream = tokio::time::timeout(config.read_timeout, TcpStream::connect(target_addr))
         .await
@@ -298,7 +308,7 @@ async fn passthrough_tcp(
 
 async fn resolve_passthrough_target(
     sni: &str,
-    local_addr: SocketAddr,
+    local_addr: Option<SocketAddr>,
     config: &TransparentConfig,
 ) -> io::Result<SocketAddr> {
     let candidates: Vec<SocketAddr> = if config.allow_private_passthrough
@@ -324,7 +334,7 @@ async fn resolve_passthrough_target(
         if !config.allow_private_passthrough && is_blocked_passthrough_ip(addr.ip()) {
             continue;
         }
-        if is_self_listener_target(addr, local_addr) {
+        if local_addr.is_some_and(|la| is_self_listener_target(addr, la)) {
             continue;
         }
         return Ok(addr);

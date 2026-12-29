@@ -115,7 +115,8 @@ pub async fn serve_mitm_with_diagnostics(
                 let router = router.clone();
                 let diagnostics = Arc::clone(&diagnostics);
                 tokio::spawn(async move {
-                    if let Err(err) = handle_connection(stream, ca, router, Some(diagnostics)).await {
+                    if let Err(err) = handle_mitm_stream(stream, ca, router, Some(diagnostics)).await
+                    {
                         debug!(peer = %peer, error = %err, "MITM connection closed with error");
                     }
                 });
@@ -157,12 +158,28 @@ where
     Ok(())
 }
 
-async fn handle_connection(
-    stream: TcpStream,
+/// Serves plaintext HTTP requests over any bidirectional async stream using `router`.
+pub(crate) async fn serve_http_stream<S>(stream: S, router: Router) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let service = TowerToHyperService::new(router);
+    AutoBuilder::new(TokioExecutor::new())
+        .serve_connection(TokioIo::new(stream), service)
+        .await
+        .map_err(|err| io::Error::other(err.to_string()))
+}
+
+/// Handles one HTTP `CONNECT` proxy session over any bidirectional async stream.
+pub(crate) async fn handle_mitm_stream<S>(
+    stream: S,
     ca: Arc<CertificateAuthority>,
     router: Router,
     diagnostics: Option<Arc<TlsDiagnostics>>,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mut reader = BufReader::new(stream);
     let Some(request_line) = read_connect_head(&mut reader).await? else {
         return Ok(());
@@ -212,7 +229,9 @@ async fn handle_connection(
     Ok(())
 }
 
-async fn read_connect_head(reader: &mut BufReader<TcpStream>) -> io::Result<Option<String>> {
+async fn read_connect_head<S: AsyncRead + Unpin>(
+    reader: &mut BufReader<S>,
+) -> io::Result<Option<String>> {
     let mut total = 0usize;
     let mut request_line = String::new();
     let n = reader.read_line(&mut request_line).await?;
