@@ -1,9 +1,14 @@
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
+use subrun::bridge_transport::{
+    BridgeListenOptions, BridgeTarget, BridgeTransportError, DEFAULT_MAX_CONNECTIONS, UnixTarget,
+    parse_exec_command, parse_unix_mode, run_bridge_listen, run_bridge_stdio,
+};
 use subrun::config::parse_pool_arg;
 use subrun::container::{ContainerOptions, DEFAULT_SIDECAR_IMAGE, run_container};
 use subrun::domain::{BackendId, ToolBridgeMode};
@@ -94,6 +99,15 @@ enum Commands {
         /// Optional bind address for direct transparent TLS SNI interception (e.g. 0.0.0.0:8443).
         #[arg(long)]
         transparent_bind: Option<String>,
+        /// Optional Unix domain socket path for host-to-VM boundary transport.
+        #[arg(long, value_name = "PATH")]
+        unix_bind: Option<PathBuf>,
+        /// Octal permissions for --unix-bind (default 0600; rejects 0000 and world-writable modes).
+        #[arg(long, default_value = "0600", value_name = "OCTAL", value_parser = parse_unix_mode)]
+        unix_mode: u32,
+        /// Handler exposed on --unix-bind.
+        #[arg(long, value_enum, default_value_t = UnixTarget::Mitm)]
+        unix_target: UnixTarget,
         #[arg(long)]
         ca_dir: Option<PathBuf>,
         #[arg(long)]
@@ -101,6 +115,31 @@ enum Commands {
         /// Bearer token for the VS Code LM bridge (falls back to SUBRUN_VSCODE_LM_TOKEN env var).
         #[arg(long)]
         vscode_lm_token: Option<String>,
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Bridge stdin/stdout to a local TCP or Unix-socket subrun endpoint.
+    BridgeStdio {
+        /// Target TCP host:port or Unix domain socket path (e.g. 127.0.0.1:8788 or /path/subrun.sock).
+        #[arg(long, value_name = "ENDPOINT")]
+        connect: String,
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Listen locally on TCP and forward connections to a Unix socket or stdio command.
+    BridgeListen {
+        /// Local TCP bind address (e.g. 127.0.0.1:8788).
+        #[arg(long, value_name = "ADDR")]
+        bind: String,
+        /// Unix domain socket path to forward each accepted TCP connection to.
+        #[arg(long, value_name = "PATH", conflicts_with = "exec")]
+        unix_connect: Option<PathBuf>,
+        /// Single quoted stdio command string to spawn per connection (no shell expansion).
+        #[arg(long, value_name = "CMD", conflicts_with = "unix_connect")]
+        exec: Option<String>,
+        /// Maximum concurrent forwarded connections or spawned child processes.
+        #[arg(long, default_value_t = DEFAULT_MAX_CONNECTIONS)]
+        max_connections: usize,
         #[arg(long)]
         verbose: bool,
     },
@@ -115,7 +154,9 @@ async fn main() -> ExitCode {
     let verbose = match &cli.command {
         Commands::Exec { verbose, .. }
         | Commands::Container { verbose, .. }
-        | Commands::Serve { verbose, .. } => *verbose,
+        | Commands::Serve { verbose, .. }
+        | Commands::BridgeStdio { verbose, .. }
+        | Commands::BridgeListen { verbose, .. } => *verbose,
     };
     init_tracing(verbose);
 
@@ -184,6 +225,9 @@ async fn main() -> ExitCode {
             bind,
             mitm_bind,
             transparent_bind,
+            unix_bind,
+            unix_mode,
+            unix_target,
             ca_dir,
             vscode_lm_url,
             vscode_lm_token,
@@ -197,6 +241,9 @@ async fn main() -> ExitCode {
                 bind,
                 mitm_bind,
                 transparent_bind,
+                unix_bind,
+                unix_mode,
+                unix_target,
                 ca_dir,
                 vscode_lm_url,
                 vscode_lm_token,
@@ -205,6 +252,48 @@ async fn main() -> ExitCode {
             .map_err(|err| err.to_string()),
             Err(err) => Err(err.to_string()),
         },
+        Commands::BridgeStdio { connect, .. } => {
+            let outcome = run_bridge_stdio(&connect).await;
+            let exit_code = match outcome {
+                Ok(code) => code,
+                Err(err) => {
+                    eprintln!("subrun: {err}");
+                    1
+                }
+            };
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
+            // Exit immediately so Tokio teardown cannot hang on a blocked spawn_blocking stdin read.
+            std::process::exit(exit_code);
+        }
+        Commands::BridgeListen {
+            bind,
+            unix_connect,
+            exec,
+            max_connections,
+            ..
+        } => {
+            let target = match (unix_connect, exec) {
+                (Some(path), None) => Ok(BridgeTarget::Unix(path)),
+                (None, Some(cmd)) => parse_exec_command(&cmd)
+                    .map(BridgeTarget::Exec)
+                    .map_err(|err| err.to_string()),
+                (None, None) => Err(BridgeTransportError::MissingBridgeTarget.to_string()),
+                (Some(_), Some(_)) => {
+                    Err("specify either --unix-connect or --exec, not both".to_owned())
+                }
+            };
+            match target {
+                Ok(target) => run_bridge_listen(BridgeListenOptions {
+                    bind,
+                    target,
+                    max_connections,
+                })
+                .await
+                .map_err(|err| err.to_string()),
+                Err(err) => Err(err),
+            }
+        }
     };
 
     match result {

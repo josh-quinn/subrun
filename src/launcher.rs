@@ -13,6 +13,9 @@ use tracing::{debug, info, warn};
 
 use crate::backend::AnyBackend;
 use crate::backend::pool::{PoolConfig, PoolMember, PooledBackend};
+use crate::bridge_transport::{BridgeTransportError, UnixTarget, wait_for_shutdown_signal};
+#[cfg(unix)]
+use crate::bridge_transport::{bind_unix_listener_checked, serve_unix_listener};
 use crate::config::{self, ConfigError};
 use crate::domain::{BackendError, BackendId, ToolBridgeMode};
 use crate::hooks::{self, HookArtifacts, HookError};
@@ -37,6 +40,8 @@ pub enum LauncherError {
     Ca(#[from] CaError),
     #[error("Tier 3 hook error: {0}")]
     Hook(#[from] HookError),
+    #[error("bridge transport error: {0}")]
+    BridgeTransport(#[from] BridgeTransportError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -64,6 +69,9 @@ pub struct ServeOptions {
     pub bind: String,
     pub mitm_bind: String,
     pub transparent_bind: Option<String>,
+    pub unix_bind: Option<PathBuf>,
+    pub unix_mode: u32,
+    pub unix_target: UnixTarget,
     pub ca_dir: Option<PathBuf>,
     pub vscode_lm_url: Option<String>,
     pub vscode_lm_token: Option<String>,
@@ -354,6 +362,19 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         .map(TcpListener::local_addr)
         .transpose()?;
 
+    #[cfg(unix)]
+    let (unix_listener, unix_guard) = match opts.unix_bind.as_deref() {
+        Some(path) => {
+            let (listener, guard) = bind_unix_listener_checked(path, opts.unix_mode)?;
+            (Some(listener), Some(guard))
+        }
+        None => (None, None),
+    };
+    #[cfg(not(unix))]
+    if opts.unix_bind.is_some() {
+        return Err(BridgeTransportError::UnsupportedPlatform("--unix-bind").into());
+    }
+
     print_serve_instructions(
         &backend,
         primary_backend,
@@ -361,6 +382,9 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         http_addr.port(),
         mitm_addr.port(),
         transparent_addr,
+        opts.unix_bind.as_deref(),
+        opts.unix_mode,
+        opts.unix_target,
         &bundle,
     );
 
@@ -375,6 +399,17 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
             Arc::clone(&diagnostics),
         ))
     });
+    #[cfg(unix)]
+    let unix_task = unix_listener.map(|ul| {
+        tokio::spawn(serve_unix_listener(
+            ul,
+            opts.unix_target,
+            Arc::clone(&ca),
+            router.clone(),
+            Some(Arc::clone(&diagnostics)),
+            shutdown_rx.clone(),
+        ))
+    });
     let mitm_task = tokio::spawn(serve_mitm_with_diagnostics(
         mitm_listener,
         ca,
@@ -383,9 +418,7 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         diagnostics,
     ));
 
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        warn!(error = %err, "failed waiting for ctrl-c");
-    }
+    wait_for_shutdown_signal().await;
 
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(3), async {
@@ -394,8 +427,17 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         if let Some(task) = transparent_task {
             let _ = task.await;
         }
+        #[cfg(unix)]
+        if let Some(task) = unix_task {
+            let _ = task.await;
+        }
     })
     .await;
+
+    #[cfg(unix)]
+    if let Some(guard) = unix_guard {
+        guard.cleanup().await;
+    }
 
     Ok(0)
 }
@@ -419,6 +461,7 @@ fn spawn_http_server(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn print_serve_instructions(
     backend: &AnyBackend,
     primary_backend: BackendId,
@@ -426,6 +469,9 @@ fn print_serve_instructions(
     http_port: u16,
     mitm_port: u16,
     transparent_addr: Option<std::net::SocketAddr>,
+    unix_bind: Option<&Path>,
+    unix_mode: u32,
+    unix_target: UnixTarget,
     bundle: &CaBundlePaths,
 ) {
     let ca_pem = bundle.ca_pem_path.display();
@@ -442,6 +488,16 @@ fn print_serve_instructions(
     eprintln!("  MITM proxy  : http://127.0.0.1:{mitm_port}");
     if let Some(addr) = transparent_addr {
         eprintln!("  Transparent : tls://{addr}");
+    }
+    if let Some(path) = unix_bind {
+        eprintln!(
+            "  Unix socket : unix:{} (mode=0o{:03o}, target={unix_target:?})",
+            path.display(),
+            unix_mode
+        );
+        eprintln!(
+            "                Place the socket inside a 0o700 parent directory to avoid umask races between bind and chmod."
+        );
     }
     eprintln!("  CA cert     : {ca_pem}");
     eprintln!("  CA bundle   : {merged}");
@@ -468,9 +524,9 @@ fn print_serve_instructions(
     eprintln!("    -e NODE_EXTRA_CA_CERTS=/etc/subrun-ca.pem -e NODE_USE_ENV_PROXY=1 \\");
     eprintln!("    <image> [cmd...]");
     eprintln!();
-    eprintln!("Qubes ProxyVM / detonation VM:");
+    eprintln!("Qubes ProxyVM / detonation VM (see deploy/qubes/QUBES.md):");
     eprintln!(
-        "  Copy {ca_pem} into the guest trust store, route guest HTTP(S)_PROXY to the ProxyVM on :{mitm_port}, and keep real credentials off the guest."
+        "  Copy {ca_pem} into the guest trust store, expose :{mitm_port} over `subrun bridge-stdio --connect 127.0.0.1:{mitm_port}` (or --unix-bind), and keep real credentials off the guest."
     );
 }
 
