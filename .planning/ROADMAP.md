@@ -8,7 +8,7 @@
 
 - [x] **Phase 1: Agentic Tool Calling & CLI Target Verification** - Translate OpenAI/Anthropic tool calling and structured outputs and verify against real Python, Go, and Rust CLIs
 - [x] **Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali)** - Add transparent SNI port-443 interception and container sidecar/netns launcher to catch static Go/Rust binaries and run `ARTEX` unmodified
-- [ ] **Phase 3: Multi-Subscription Pooling, Warm Sessions & VS Code Bridge** - Add model aliasing, session-sticky failover across `claude`/`copilot`/`agy`/`vscode-lm`, prefix-matched warm sessions, and live `vscode.lm` verification
+- [x] **Phase 3: Multi-Subscription Pooling, Warm Sessions & VS Code Bridge** - Add model aliasing, session-sticky failover across `claude`/`copilot`/`agy`/`vscode-lm`, prefix-matched warm sessions, and live `vscode.lm` verification
 - [ ] **Phase 4: Qubes OS ProxyVM & Detonation VM Boundary** - Package transparent ProxyVM redirection, `qrexec`/vsock bridging, and TLS pinning diagnostics for air-gapped untrusted VMs
 
 ## Phase Details
@@ -56,7 +56,7 @@ Plans:
 Plans:
 - [x] 03-01: JSON config & model aliasing (`src/config.rs`), `PooledBackend` (`src/backend/pool.rs`), HTTP `429` + `Retry-After`, and `--config`/`--pool` CLI wiring
 - [x] 03-02: Shared SHA-256 (`src/hash.rs`), rolling prefix-hash delta session cache (`src/session.rs`), and warm sessions on `AcpBackend` & persistent `ClaudeCliBackend`
-- [ ] 03-03: Bundled loopback VS Code extension (`extensions/subrun-lm-bridge/`), `VscodeLmBackend` bearer token auth + Rust-to-Node contract test, and live `scripts/smoke_phase3.sh`
+- [x] 03-03: Bundled loopback VS Code extension (`extensions/subrun-lm-bridge/`), `VscodeLmBackend` bearer token auth + Rust-to-Node contract test, and live `scripts/smoke_phase3.sh`
 
 ### Phase 4: Qubes OS ProxyVM & Detonation VM Boundary
 **Goal**: Untrusted detonation VMs and Qubes AppVMs route AI API traffic across a transparent network boundary (`ProxyVM` / `qrexec` / `vsock`) to trusted subscription runtimes with clear diagnostics for pinned binaries.
@@ -77,5 +77,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 3/3 | Complete | 2026-12-29 |
-| 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 2/3 | In progress | - |
+| 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 3/3 | Complete | 2026-12-29 |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |

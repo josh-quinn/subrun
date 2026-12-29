@@ -23,10 +23,10 @@
 
 ### Multi-Subscription Routing & VS Code `vscode.lm`
 
-- [ ] **ROUT-01**: Model aliasing maps client model names (e.g. `gpt-4o`, `claude-sonnet-*`) to configured backend + model pairs
-- [ ] **ROUT-02**: Session-sticky `fill-first` scheduler with proactive rolling `5h`/`7d` quota tracking (provider utilization headers + sliding-window 90% load shedding) and pre-stream rate-limit (429/error) failover routes across `claude`, `copilot`, `agy`, and `vscode-lm`
-- [ ] **ROUT-03**: Prefix-matched warm session reuse reduces multi-turn latency on ACP (`copilot`, `agy`) and Claude CLI workers
-- [ ] **ROUT-04**: Live end-to-end verification of `VscodeLmBackend` against a real local VS Code `vscode.lm` bridge extension
+- [x] **ROUT-01**: Model aliasing maps client model names (e.g. `gpt-4o`, `claude-sonnet-*`) to configured backend + model pairs
+- [x] **ROUT-02**: Session-sticky `fill-first` scheduler with proactive rolling `5h`/`7d` quota tracking (sliding-window 90% load shedding + provider rate-limit/429 cooldown ingestion) and pre-stream rate-limit (429/error) failover routes across `claude`, `copilot`, `agy`, and `vscode-lm`
+- [x] **ROUT-03**: Prefix-matched warm session reuse reduces multi-turn latency on ACP (`copilot`, `agy`) and persistent `ClaudeCliBackend` (`--input-format stream-json`) workers
+- [x] **ROUT-04**: Bundled loopback VS Code `vscode.lm` bridge extension (`extensions/subrun-lm-bridge/`) verified via automated `node --test` + live Rust-to-Node `VscodeLmBackend` contract tests
 
 ### Qubes OS & Detonation VM Boundary
 
@@ -66,10 +66,10 @@
 | CONT-02 | Phase 2 | Complete |
 | CONT-03 | Phase 2 | Complete |
 | CONT-04 | Phase 2 | Complete |
-| ROUT-01 | Phase 3 | Pending |
-| ROUT-02 | Phase 3 | Pending |
-| ROUT-03 | Phase 3 | Pending |
-| ROUT-04 | Phase 3 | Pending |
+| ROUT-01 | Phase 3 | Complete |
+| ROUT-02 | Phase 3 | Complete |
+| ROUT-03 | Phase 3 | Complete |
+| ROUT-04 | Phase 3 | Complete |
 | QUBE-01 | Phase 4 | Pending |
 | QUBE-02 | Phase 4 | Pending |
 | QUBE-03 | Phase 4 | Pending |

@@ -1,12 +1,12 @@
 ---
 gsd_state_version: '1.0'
-status: executing
+status: planning
 progress:
   total_phases: 4
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 9
-  completed_plans: 8
-  percent: 67
+  completed_plans: 9
+  percent: 75
 ---
 
 # Project State
@@ -16,23 +16,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-29)
 
 **Core value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
-**Current focus:** Phase 3 — Multi-Subscription Pooling, Warm Sessions & VS Code Bridge (Wave 2 complete; executing Wave 3: 03-03-PLAN.md)
+**Current focus:** Phase 4 — Qubes OS ProxyVM & Detonation VM Boundary
 
 ## Current Position
 
-Phase: 3 of 4 (Multi-Subscription Pooling, Warm Sessions & VS Code Bridge)
-Plan: 3 of 3 in current phase
-Status: Executing Wave 3 (`03-03-PLAN.md`)
-Last activity: 2026-12-29 — Merged Phase 3 Wave 2 (`03-02`, 84/84 tests, 0 clippy warnings) to main; launching Wave 3 executor
+Phase: 4 of 4 (Qubes OS ProxyVM & Detonation VM Boundary)
+Plan: 0 of TBD in current phase
+Status: Ready for spec interview (`/gsd-spec-phase 4`)
+Last activity: 2026-12-29 — Closed Phase 3 (`03-01`..`03-03` complete; 87 Rust + 6 Node tests, live warm `COBALT` recall on `claude`/`copilot`/`agy` + failover + alias verified)
 
-Progress: [█████░░░░░] 50%
+Progress: [████████░░] 75%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 6
-- Average duration: ~7 min
-- Total execution time: 0.72 hours
+- Total plans completed: 9
+- Average duration: ~6 min
+- Total execution time: 0.94 hours
 
 **By Phase:**
 
@@ -40,6 +40,7 @@ Progress: [█████░░░░░] 50%
 |-------|-------|-------|----------|
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | ~27 min | ~9 min |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 3/3 | ~16 min | ~5 min |
+| 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 3/3 | ~13 min | ~4 min |
 
 ## Accumulated Context
 
@@ -47,9 +48,9 @@ Progress: [█████░░░░░] 50%
 
 Full log in `.planning/PROJECT.md`. Recent decisions affecting current work:
 
-- Phase 2: Pure-Rust TLS ClientHello SNI parser + `PrefixedStream` transparent listener (`--transparent-bind`) reuses the unified `axum::Router` and blocks `0.0.0.0/8` (OrbStack `0.250.250.254`), loopback, and private IPs on non-AI passthrough.
-- Phase 2: `subrun container` uses `nicolaka/netshoot:v0.14` netns sidecar (`--cap-add=NET_ADMIN` strictly on sidecar, never target), hardened `validate_target_docker_args`, `0o755` CA dir (`0o644` public PEMs only), and `SidecarGuard` cleanup.
-- Phase 2: `src/hooks.rs` chain-loads any shadowed downstream `sitecustomize.py` (fixing Homebrew Python 3.15) before patching `certifi` and `ssl.create_default_context`.
+- Phase 3: JSON config (`--config` / `~/.config/subrun/config.json`) + `--pool` shorthand, `fill-first` sticky routing with `u128` `>= 90%` rolling `5h`/`7d` quotas, and strict pre-stream failover (`429` + `Retry-After`).
+- Phase 3: Shared pure-Rust `src/hash.rs` SHA-256 + `src/session.rs` rolling prefix-hash delta cache wired into `AcpBackend` (`sessionId` reuse) and persistent `ClaudeCliBackend` (`--input-format stream-json` warm PID reuse).
+- Phase 3: Zero-npm-dependency loopback VS Code extension (`extensions/subrun-lm-bridge/`) with strict `127.0.0.1` bind and SHA-256 `timingSafeEqual` bearer auth paired with `VscodeLmBackend` (`--vscode-lm-token` / `SUBRUN_VSCODE_LM_TOKEN`).
 
 ### Pending Todos
 
@@ -67,6 +68,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-12-29 19:23
-Stopped at: Phase 2 complete and merged to `main` (50% overall roadmap); ready for `/gsd-spec-phase 3`
+Last session: 2026-12-29 21:25
+Stopped at: Phase 3 complete and merged to `main` (75% overall roadmap); ready for `/gsd-spec-phase 4` (final v1 phase: Qubes OS ProxyVM & Detonation VM Boundary)
 Resume file: None
