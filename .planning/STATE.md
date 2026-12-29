@@ -16,14 +16,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-29)
 
 **Core value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
-**Current focus:** Phase 1 — Agentic Tool Calling & CLI Target Verification (SPEC locked; ready for discuss/plan)
+**Current focus:** Phase 1 — Agentic Tool Calling & CLI Target Verification (CONTEXT locked; planning)
 
 ## Current Position
 
 Phase: 1 of 4 (Agentic Tool Calling & CLI Target Verification)
 Plan: 0 of TBD in current phase
-Status: Spec locked — ready for `/gsd-discuss-phase 1`
-Last activity: 2026-12-29 — Locked `01-SPEC.md` (5 requirements, ambiguity 0.13) after user scope confirmation
+Status: Planning (`/gsd-plan-phase 1`)
+Last activity: 2026-12-29 — Locked `01-CONTEXT.md` (D-01..D-06); launching `gsd-planner` for Phase 1 plans
 
 Progress: [░░░░░░░░░░] 0%
 
