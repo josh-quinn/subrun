@@ -36,7 +36,12 @@ Plans:
   1. `subrun serve` accepts direct transparent TLS connections using SNI host extraction (without HTTP `CONNECT`) for allowlisted AI domains and tunnels non-AI SNI flows untouched.
   2. A static Go binary and a Rust binary inside a container that ignore `*_BASE_URL` and `HTTPS_PROXY` are intercepted transparently via sidecar/netns `iptables` redirect.
   3. Unmodified `ARTEX` runs inside a Docker/OrbStack/Kali container against host `subrun serve` without real API keys or host credentials mounted.
-**Plans**: TBD
+**Plans**: 3 plans
+
+Plans:
+- [ ] 02-01: Pure-Rust TLS ClientHello SNI parser, transparent SNI server (`--transparent-bind`), and real-socket TLS/passthrough integration tests
+- [ ] 02-02: macOS Tier 3 runtime/Electron hooks (`src/hooks.rs`) and `subrun container` netns sidecar launcher (`src/container.rs`)
+- [ ] 02-03: Compiled static Go/Rust hostile fixtures, `scripts/smoke_phase2.sh`, and live OrbStack/Kali/ARTEX verification
 
 ### Phase 3: Multi-Subscription Pooling, Warm Sessions & VS Code Bridge
 **Goal**: Users can pool `claude`, `copilot`, `agy`, and VS Code `vscode.lm` behind one local endpoint with model aliasing, low-latency warm session reuse, and automatic pre-stream failover when a subscription hits rate limits.
@@ -46,7 +51,12 @@ Plans:
   1. Config-driven model aliases map arbitrary client model names to chosen backends without modifying the client tool.
   2. When the primary backend returns a pre-stream rate-limit or spawn error, `subrun` fails over transparently to the next healthy backend while keeping active sessions sticky.
   3. `VscodeLmBackend` passes a live end-to-end test against a local VS Code `vscode.lm` bridge extension.
-**Plans**: TBD
+**Plans**: 3 plans
+
+Plans:
+- [ ] 02-01: Pure-Rust TLS ClientHello SNI parser, transparent SNI server (`--transparent-bind`), and real-socket TLS/passthrough integration tests
+- [ ] 02-02: macOS Tier 3 runtime/Electron hooks (`src/hooks.rs`) and `subrun container` netns sidecar launcher (`src/container.rs`)
+- [ ] 02-03: Compiled static Go/Rust hostile fixtures, `scripts/smoke_phase2.sh`, and live OrbStack/Kali/ARTEX verification
 
 ### Phase 4: Qubes OS ProxyVM & Detonation VM Boundary
 **Goal**: Untrusted detonation VMs and Qubes AppVMs route AI API traffic across a transparent network boundary (`ProxyVM` / `qrexec` / `vsock`) to trusted subscription runtimes with clear diagnostics for pinned binaries.
@@ -56,7 +66,12 @@ Plans:
   1. A documented and scripted Qubes `ProxyVM` / VM router setup redirects guest port-443 AI traffic to `subrun` with only the public CA installed in the guest.
   2. Bridge mode forwards proxy traffic across `qrexec` or `vsock` so untrusted VMs have no direct host network access.
   3. TLS handshake alerts caused by certificate-pinned or static `webpki-roots` binaries produce explicit, actionable diagnostics in `subrun` logs.
-**Plans**: TBD
+**Plans**: 3 plans
+
+Plans:
+- [ ] 02-01: Pure-Rust TLS ClientHello SNI parser, transparent SNI server (`--transparent-bind`), and real-socket TLS/passthrough integration tests
+- [ ] 02-02: macOS Tier 3 runtime/Electron hooks (`src/hooks.rs`) and `subrun container` netns sidecar launcher (`src/container.rs`)
+- [ ] 02-03: Compiled static Go/Rust hostile fixtures, `scripts/smoke_phase2.sh`, and live OrbStack/Kali/ARTEX verification
 
 ## Progress
 
@@ -66,6 +81,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
-| 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 0/TBD | Not started | - |
+| 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 0/3 | In progress | - |
 | 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/TBD | Not started | - |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |
