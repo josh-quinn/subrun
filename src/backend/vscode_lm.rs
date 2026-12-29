@@ -150,6 +150,7 @@ pub fn build_request_body(req: &CanonicalRequest, tool_bridge: ToolBridgeMode) -
 #[derive(Clone)]
 pub struct VscodeLmBackend {
     endpoint_url: String,
+    bearer_token: Option<String>,
     client: reqwest::Client,
     tool_bridge: ToolBridgeMode,
 }
@@ -162,9 +163,22 @@ impl VscodeLmBackend {
             .map_err(|e| BackendError::Other(format!("failed to build HTTP client: {e}")))?;
         Ok(Self {
             endpoint_url: endpoint_url.into(),
+            bearer_token: None,
             client,
             tool_bridge: ToolBridgeMode::Auto,
         })
+    }
+
+    pub fn with_bearer_token(mut self, token: Option<String>) -> Self {
+        self.bearer_token = token.and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+        self
     }
 
     pub fn with_tool_bridge(mut self, tool_bridge: ToolBridgeMode) -> Self {
@@ -185,10 +199,11 @@ impl Backend for VscodeLmBackend {
         let use_xml_bridge =
             self.tool_bridge == ToolBridgeMode::Xml && !req.effective_tools().is_empty();
         let body = build_request_body(&req, self.tool_bridge);
-        let resp = self
-            .client
-            .post(&self.endpoint_url)
-            .json(&body)
+        let mut request = self.client.post(&self.endpoint_url).json(&body);
+        if let Some(token) = &self.bearer_token {
+            request = request.bearer_auth(token);
+        }
+        let resp = request
             .send()
             .await
             .map_err(|e| BackendError::Other(format!("vscode-lm bridge request failed: {e}")))?;

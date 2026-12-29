@@ -39,6 +39,15 @@ impl AnyBackend {
         vscode_lm_url: String,
         tool_bridge: ToolBridgeMode,
     ) -> Result<Self, BackendError> {
+        Self::new_with_vscode_token(backend, vscode_lm_url, None, tool_bridge)
+    }
+
+    pub fn new_with_vscode_token(
+        backend: BackendId,
+        vscode_lm_url: String,
+        vscode_lm_token: Option<String>,
+        tool_bridge: ToolBridgeMode,
+    ) -> Result<Self, BackendError> {
         match backend {
             BackendId::Claude => Ok(Self::Claude(
                 ClaudeCliBackend::default().with_tool_bridge(tool_bridge),
@@ -50,7 +59,9 @@ impl AnyBackend {
                 AcpConfig::agy().with_tool_bridge(tool_bridge),
             ))),
             BackendId::VscodeLm => Ok(Self::VscodeLm(
-                VscodeLmBackend::new(vscode_lm_url)?.with_tool_bridge(tool_bridge),
+                VscodeLmBackend::new(vscode_lm_url)?
+                    .with_bearer_token(vscode_lm_token)
+                    .with_tool_bridge(tool_bridge),
             )),
         }
     }
