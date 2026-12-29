@@ -1,0 +1,267 @@
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use tempfile::TempDir;
+use thiserror::Error;
+use tokio::net::TcpListener;
+use tokio::process::Command;
+use tokio::sync::watch;
+use tracing::{info, warn};
+
+use crate::backend::AnyBackend;
+use crate::domain::{BackendError, BackendId};
+use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
+use crate::proxy::mitm::serve_mitm;
+use crate::proxy::router::build_router;
+
+pub const DEFAULT_VSCODE_LM_URL: &str = "http://127.0.0.1:4000/v1/chat/completions";
+pub const DUMMY_API_KEY: &str = "sk-subrun-local";
+
+#[derive(Debug, Error)]
+pub enum LauncherError {
+    #[error("no command provided for `subrun exec`")]
+    EmptyCommand,
+    #[error("backend error: {0}")]
+    Backend(#[from] BackendError),
+    #[error("CA error: {0}")]
+    Ca(#[from] CaError),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone)]
+pub struct ExecOptions {
+    pub backend: BackendId,
+    pub vscode_lm_url: String,
+    pub mitm_only: bool,
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    pub backend: BackendId,
+    pub bind: String,
+    pub mitm_bind: String,
+    pub ca_dir: Option<PathBuf>,
+    pub vscode_lm_url: String,
+}
+
+/// Computes environment variables injected into `subrun exec` child processes.
+pub fn build_child_env(
+    http_port: u16,
+    mitm_port: u16,
+    bundle: &CaBundlePaths,
+    mitm_only: bool,
+) -> Vec<(String, String)> {
+    let proxy_url = format!("http://127.0.0.1:{mitm_port}");
+    let merged = bundle.merged_bundle_path.to_string_lossy().into_owned();
+    let ca_only = bundle.ca_pem_path.to_string_lossy().into_owned();
+
+    let mut env = vec![
+        ("OPENAI_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
+        ("ANTHROPIC_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
+        ("HTTPS_PROXY".to_owned(), proxy_url.clone()),
+        ("HTTP_PROXY".to_owned(), proxy_url),
+        ("NO_PROXY".to_owned(), "127.0.0.1,localhost".to_owned()),
+        ("no_proxy".to_owned(), "127.0.0.1,localhost".to_owned()),
+        ("SSL_CERT_FILE".to_owned(), merged.clone()),
+        ("REQUESTS_CA_BUNDLE".to_owned(), merged.clone()),
+        ("CURL_CA_BUNDLE".to_owned(), merged),
+        ("NODE_EXTRA_CA_CERTS".to_owned(), ca_only),
+        ("NODE_USE_ENV_PROXY".to_owned(), "1".to_owned()),
+    ];
+
+    if !mitm_only {
+        env.push((
+            "OPENAI_BASE_URL".to_owned(),
+            format!("http://127.0.0.1:{http_port}/v1"),
+        ));
+        env.push((
+            "ANTHROPIC_BASE_URL".to_owned(),
+            format!("http://127.0.0.1:{http_port}"),
+        ));
+    }
+
+    env
+}
+
+pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
+    let (program, args) = opts
+        .command
+        .split_first()
+        .ok_or(LauncherError::EmptyCommand)?;
+
+    let temp_dir = TempDir::new()?;
+    let ca = Arc::new(CertificateAuthority::generate()?);
+    let bundle = ca.write_bundle(temp_dir.path())?;
+
+    let backend = Arc::new(AnyBackend::new(opts.backend, opts.vscode_lm_url)?);
+    let router = build_router(backend, opts.backend);
+
+    let http_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mitm_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let http_port = http_listener.local_addr()?.port();
+    let mitm_port = mitm_listener.local_addr()?.port();
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let http_task = spawn_http_server(http_listener, router.clone(), shutdown_rx.clone());
+    let mitm_task = tokio::spawn(serve_mitm(mitm_listener, ca, router, shutdown_rx));
+
+    info!(
+        backend = %opts.backend,
+        http_port,
+        mitm_port,
+        mitm_only = opts.mitm_only,
+        "subrun exec proxy ready"
+    );
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+
+    if opts.mitm_only {
+        cmd.env_remove("OPENAI_BASE_URL");
+        cmd.env_remove("ANTHROPIC_BASE_URL");
+    }
+
+    for (k, v) in build_child_env(http_port, mitm_port, &bundle, opts.mitm_only) {
+        cmd.env(k, v);
+    }
+
+    let status = cmd.status().await?;
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = http_task.await;
+        let _ = mitm_task.await;
+    })
+    .await;
+
+    Ok(exit_code_from_status(status))
+}
+
+pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
+    let _temp_guard;
+    let ca_dir = match opts.ca_dir {
+        Some(dir) => {
+            _temp_guard = None;
+            dir
+        }
+        None => {
+            let td = TempDir::new()?;
+            let path = td.path().to_path_buf();
+            _temp_guard = Some(td);
+            path
+        }
+    };
+
+    let ca = Arc::new(CertificateAuthority::generate()?);
+    let bundle = ca.write_bundle(&ca_dir)?;
+
+    let backend = Arc::new(AnyBackend::new(opts.backend, opts.vscode_lm_url)?);
+    let router = build_router(backend, opts.backend);
+
+    let http_listener = TcpListener::bind(&opts.bind).await?;
+    let mitm_listener = TcpListener::bind(&opts.mitm_bind).await?;
+    let http_addr = http_listener.local_addr()?;
+    let mitm_addr = mitm_listener.local_addr()?;
+
+    print_serve_instructions(opts.backend, http_addr.port(), mitm_addr.port(), &bundle);
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let http_task = spawn_http_server(http_listener, router.clone(), shutdown_rx.clone());
+    let mitm_task = tokio::spawn(serve_mitm(mitm_listener, ca, router, shutdown_rx));
+
+    if let Err(err) = tokio::signal::ctrl_c().await {
+        warn!(error = %err, "failed waiting for ctrl-c");
+    }
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        let _ = http_task.await;
+        let _ = mitm_task.await;
+    })
+    .await;
+
+    Ok(0)
+}
+
+fn spawn_http_server(
+    listener: TcpListener,
+    router: Router,
+    mut shutdown: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+            while !*shutdown.borrow() {
+                if shutdown.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        if let Err(err) = server.await {
+            warn!(error = %err, "HTTP facade server exited with error");
+        }
+    })
+}
+
+fn print_serve_instructions(
+    backend: BackendId,
+    http_port: u16,
+    mitm_port: u16,
+    bundle: &CaBundlePaths,
+) {
+    let ca_pem = bundle.ca_pem_path.display();
+    let merged = bundle.merged_bundle_path.display();
+    eprintln!("subrun serve listening (backend={backend})");
+    eprintln!("  HTTP facade : http://127.0.0.1:{http_port}");
+    eprintln!("  MITM proxy  : http://127.0.0.1:{mitm_port}");
+    eprintln!("  CA cert     : {ca_pem}");
+    eprintln!("  CA bundle   : {merged}");
+    eprintln!();
+    eprintln!("Host shell:");
+    eprintln!("  export OPENAI_API_KEY={DUMMY_API_KEY} ANTHROPIC_API_KEY={DUMMY_API_KEY}");
+    eprintln!(
+        "  export OPENAI_BASE_URL=http://127.0.0.1:{http_port}/v1 ANTHROPIC_BASE_URL=http://127.0.0.1:{http_port}"
+    );
+    eprintln!(
+        "  export HTTPS_PROXY=http://127.0.0.1:{mitm_port} HTTP_PROXY=http://127.0.0.1:{mitm_port} NO_PROXY=127.0.0.1,localhost"
+    );
+    eprintln!(
+        "  export SSL_CERT_FILE={merged} REQUESTS_CA_BUNDLE={merged} CURL_CA_BUNDLE={merged} NODE_EXTRA_CA_CERTS={ca_pem} NODE_USE_ENV_PROXY=1"
+    );
+    eprintln!();
+    eprintln!("Docker / OrbStack / Kali container (bind 0.0.0.0 if needed):");
+    eprintln!("  docker run --rm \\");
+    eprintln!("    -v {ca_pem}:/etc/subrun-ca.pem:ro \\");
+    eprintln!("    -e OPENAI_API_KEY={DUMMY_API_KEY} -e ANTHROPIC_API_KEY={DUMMY_API_KEY} \\");
+    eprintln!("    -e OPENAI_BASE_URL=http://host.docker.internal:{http_port}/v1 \\");
+    eprintln!("    -e ANTHROPIC_BASE_URL=http://host.docker.internal:{http_port} \\");
+    eprintln!("    -e HTTPS_PROXY=http://host.docker.internal:{mitm_port} \\");
+    eprintln!("    -e NODE_EXTRA_CA_CERTS=/etc/subrun-ca.pem -e NODE_USE_ENV_PROXY=1 \\");
+    eprintln!("    <image> [cmd...]");
+    eprintln!();
+    eprintln!("Qubes ProxyVM / detonation VM:");
+    eprintln!(
+        "  Copy {ca_pem} into the guest trust store, route guest HTTP(S)_PROXY to the ProxyVM on :{mitm_port}, and keep real credentials off the guest."
+    );
+}
+
+fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    1
+}

@@ -1,0 +1,208 @@
+use std::io;
+use std::sync::Arc;
+
+use axum::Router;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as AutoBuilder;
+use hyper_util::service::TowerToHyperService;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, copy_bidirectional};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio_rustls::TlsAcceptor;
+use tracing::{debug, warn};
+
+use crate::domain::TargetHost;
+use crate::proxy::ca::CertificateAuthority;
+
+const MAX_CONNECT_HEAD_BYTES: usize = 16 * 1024;
+const DEFAULT_HTTPS_PORT: u16 = 443;
+
+/// Parsed HTTP `CONNECT` authority (`host`, `port`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectTarget {
+    pub host: String,
+    pub port: u16,
+}
+
+/// Parses the request line of an HTTP `CONNECT` tunnel request.
+pub fn parse_connect_request_line(line: &str) -> Option<ConnectTarget> {
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?;
+    let authority = parts.next()?;
+    let version = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if method != "CONNECT" || !version.starts_with("HTTP/1.") {
+        return None;
+    }
+    parse_authority(authority)
+}
+
+fn parse_authority(authority: &str) -> Option<ConnectTarget> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = &rest[..end];
+        let after = &rest[end + 1..];
+        if host.is_empty() {
+            return None;
+        }
+        let port = if after.is_empty() {
+            DEFAULT_HTTPS_PORT
+        } else {
+            let port_str = after.strip_prefix(':')?;
+            port_str.parse::<u16>().ok()?
+        };
+        return Some(ConnectTarget {
+            host: host.to_owned(),
+            port,
+        });
+    }
+
+    match authority.rsplit_once(':') {
+        Some((host, port_str)) if !host.is_empty() => Some(ConnectTarget {
+            host: host.to_owned(),
+            port: port_str.parse::<u16>().ok()?,
+        }),
+        Some(_) => None,
+        None if !authority.is_empty() => Some(ConnectTarget {
+            host: authority.to_owned(),
+            port: DEFAULT_HTTPS_PORT,
+        }),
+        None => None,
+    }
+}
+
+/// Serves the selective HTTPS `CONNECT` proxy until `shutdown` resolves.
+///
+/// Allowlisted AI hosts terminate TLS with an ephemeral leaf certificate and are served directly
+/// by `router`. All other hosts are tunneled bidirectionally without inspection.
+pub async fn serve_mitm(
+    listener: TcpListener,
+    ca: Arc<CertificateAuthority>,
+    router: Router,
+    mut shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
+    loop {
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    return Ok(());
+                }
+            }
+            accepted = listener.accept() => {
+                let (stream, peer) = accepted?;
+                let ca = Arc::clone(&ca);
+                let router = router.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = handle_connection(stream, ca, router).await {
+                        debug!(peer = %peer, error = %err, "MITM connection closed with error");
+                    }
+                });
+            }
+        }
+    }
+}
+
+async fn handle_connection(
+    stream: TcpStream,
+    ca: Arc<CertificateAuthority>,
+    router: Router,
+) -> io::Result<()> {
+    let mut reader = BufReader::new(stream);
+    let Some(request_line) = read_connect_head(&mut reader).await? else {
+        return Ok(());
+    };
+
+    let Some(target) = parse_connect_request_line(&request_line) else {
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
+            .await?;
+        reader.get_mut().flush().await?;
+        return Ok(());
+    };
+
+    if let Some(target_host) = TargetHost::parse(&target.host) {
+        debug!(host = %target_host, port = target.port, "intercepting allowlisted AI host");
+        let server_config = ca
+            .server_config_for(target_host)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await?;
+        reader.get_mut().flush().await?;
+
+        let tls_stream = TlsAcceptor::from(server_config).accept(reader).await?;
+        let service = TowerToHyperService::new(router);
+        if let Err(err) = AutoBuilder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(tls_stream), service)
+            .await
+        {
+            debug!(host = %target_host, error = %err, "hyper MITM connection ended");
+        }
+        return Ok(());
+    }
+
+    debug!(host = %target.host, port = target.port, "tunneling non-AI host untouched");
+    let mut upstream = match TcpStream::connect((target.host.as_str(), target.port)).await {
+        Ok(upstream) => upstream,
+        Err(err) => {
+            warn!(host = %target.host, port = target.port, error = %err, "tunnel upstream connect failed");
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+            reader.get_mut().flush().await?;
+            return Ok(());
+        }
+    };
+
+    reader
+        .get_mut()
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await?;
+    reader.get_mut().flush().await?;
+
+    let _ = copy_bidirectional(&mut reader, &mut upstream).await?;
+    Ok(())
+}
+
+async fn read_connect_head(reader: &mut BufReader<TcpStream>) -> io::Result<Option<String>> {
+    let mut total = 0usize;
+    let mut request_line = String::new();
+    let n = reader.read_line(&mut request_line).await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    total += n;
+    if total > MAX_CONNECT_HEAD_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "CONNECT request line exceeds limit",
+        ));
+    }
+
+    let mut header_line = String::new();
+    loop {
+        header_line.clear();
+        let read = reader.read_line(&mut header_line).await?;
+        if read == 0 {
+            return Ok(None);
+        }
+        total += read;
+        if total > MAX_CONNECT_HEAD_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "CONNECT headers exceed limit",
+            ));
+        }
+        if header_line == "\r\n" || header_line == "\n" {
+            break;
+        }
+    }
+
+    Ok(Some(request_line))
+}
