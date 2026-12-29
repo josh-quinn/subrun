@@ -42,6 +42,9 @@ enum Commands {
         bind: String,
         #[arg(long, default_value = "127.0.0.1:8788")]
         mitm_bind: String,
+        /// Optional bind address for direct transparent TLS SNI interception (e.g. 0.0.0.0:8443).
+        #[arg(long)]
+        transparent_bind: Option<String>,
         #[arg(long)]
         ca_dir: Option<PathBuf>,
         #[arg(long, default_value = DEFAULT_VSCODE_LM_URL)]
@@ -85,6 +88,7 @@ async fn main() -> ExitCode {
             tool_bridge,
             bind,
             mitm_bind,
+            transparent_bind,
             ca_dir,
             vscode_lm_url,
             ..
@@ -94,6 +98,7 @@ async fn main() -> ExitCode {
                 tool_bridge,
                 bind,
                 mitm_bind,
+                transparent_bind,
                 ca_dir,
                 vscode_lm_url,
             })

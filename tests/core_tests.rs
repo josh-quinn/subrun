@@ -9,7 +9,7 @@ use subrun::domain::{
     Usage,
 };
 use subrun::protocol::ProtocolError;
-use subrun::launcher::build_child_env;
+use subrun::launcher::{DEFAULT_VSCODE_LM_URL, ServeOptions, build_child_env};
 use subrun::protocol::anthropic::{
     AnthropicStreamEncoder, encode_non_streaming_response as anthropic_non_streaming,
     parse_messages_request,
@@ -1019,4 +1019,38 @@ fn anthropic_stream_and_json_encode_parallel_tool_use_with_exact_ordering() {
     assert_eq!(json["content"][0]["input"], json!({ "city": "Dublin" }));
     assert_eq!(json["content"][1]["name"], "add_numbers");
     assert_eq!(json["stop_reason"], "tool_use");
+}
+
+#[test]
+fn serve_options_and_cli_expose_optional_transparent_bind() {
+    let default_opts = ServeOptions {
+        backend: subrun::domain::BackendId::Claude,
+        tool_bridge: subrun::domain::ToolBridgeMode::Auto,
+        bind: "127.0.0.1:0".to_owned(),
+        mitm_bind: "127.0.0.1:0".to_owned(),
+        transparent_bind: None,
+        ca_dir: None,
+        vscode_lm_url: DEFAULT_VSCODE_LM_URL.to_owned(),
+    };
+    assert!(default_opts.transparent_bind.is_none());
+
+    let explicit_opts = ServeOptions {
+        transparent_bind: Some("127.0.0.1:0".to_owned()),
+        ..default_opts
+    };
+    assert_eq!(
+        explicit_opts.transparent_bind.as_deref(),
+        Some("127.0.0.1:0")
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
+        .args(["serve", "--help"])
+        .output()
+        .expect("run subrun serve --help");
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("--transparent-bind"),
+        "missing --transparent-bind in serve --help: {stdout}"
+    );
 }

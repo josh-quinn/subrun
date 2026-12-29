@@ -16,6 +16,7 @@ use crate::domain::{BackendError, BackendId, ToolBridgeMode};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
 use crate::proxy::mitm::serve_mitm;
 use crate::proxy::router::build_router;
+use crate::proxy::transparent::serve_transparent;
 
 pub const DEFAULT_VSCODE_LM_URL: &str = "http://127.0.0.1:4000/v1/chat/completions";
 pub const DUMMY_API_KEY: &str = "sk-subrun-local";
@@ -47,6 +48,7 @@ pub struct ServeOptions {
     pub tool_bridge: ToolBridgeMode,
     pub bind: String,
     pub mitm_bind: String,
+    pub transparent_bind: Option<String>,
     pub ca_dir: Option<PathBuf>,
     pub vscode_lm_url: String,
 }
@@ -179,19 +181,36 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
 
     let http_listener = TcpListener::bind(&opts.bind).await?;
     let mitm_listener = TcpListener::bind(&opts.mitm_bind).await?;
+    let transparent_listener = match opts.transparent_bind.as_deref() {
+        Some(addr) => Some(TcpListener::bind(addr).await?),
+        None => None,
+    };
     let http_addr = http_listener.local_addr()?;
     let mitm_addr = mitm_listener.local_addr()?;
+    let transparent_addr = transparent_listener
+        .as_ref()
+        .map(TcpListener::local_addr)
+        .transpose()?;
 
     print_serve_instructions(
         opts.backend,
         opts.tool_bridge,
         http_addr.port(),
         mitm_addr.port(),
+        transparent_addr,
         &bundle,
     );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let http_task = spawn_http_server(http_listener, router.clone(), shutdown_rx.clone());
+    let transparent_task = transparent_listener.map(|tl| {
+        tokio::spawn(serve_transparent(
+            tl,
+            Arc::clone(&ca),
+            router.clone(),
+            shutdown_rx.clone(),
+        ))
+    });
     let mitm_task = tokio::spawn(serve_mitm(mitm_listener, ca, router, shutdown_rx));
 
     if let Err(err) = tokio::signal::ctrl_c().await {
@@ -202,6 +221,9 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
     let _ = tokio::time::timeout(Duration::from_secs(3), async {
         let _ = http_task.await;
         let _ = mitm_task.await;
+        if let Some(task) = transparent_task {
+            let _ = task.await;
+        }
     })
     .await;
 
@@ -232,6 +254,7 @@ fn print_serve_instructions(
     tool_bridge: ToolBridgeMode,
     http_port: u16,
     mitm_port: u16,
+    transparent_addr: Option<std::net::SocketAddr>,
     bundle: &CaBundlePaths,
 ) {
     let ca_pem = bundle.ca_pem_path.display();
@@ -239,6 +262,9 @@ fn print_serve_instructions(
     eprintln!("subrun serve listening (backend={backend}, tool_bridge={tool_bridge})");
     eprintln!("  HTTP facade : http://127.0.0.1:{http_port}");
     eprintln!("  MITM proxy  : http://127.0.0.1:{mitm_port}");
+    if let Some(addr) = transparent_addr {
+        eprintln!("  Transparent : tls://{addr}");
+    }
     eprintln!("  CA cert     : {ca_pem}");
     eprintln!("  CA bundle   : {merged}");
     eprintln!();
