@@ -16,10 +16,10 @@
 
 ### Container & Detonation Interception (Docker / OrbStack / Kali)
 
-- [ ] **CONT-01**: Transparent TLS/SNI interception listener (non-`CONNECT`, direct port-443 SNI termination) works behind Linux `iptables`/`nftables` `REDIRECT`/`DNAT` rules for binaries that ignore `HTTPS_PROXY`
-- [ ] **CONT-02**: Container wrapper (`subrun container` or sidecar compose/netns helper) launches an unmodified Docker/OrbStack/Kali container with CA trust + transparent redirect to host `subrun serve`; macOS launcher adds Tier 3 runtime/desktop hooks (`NODE_OPTIONS=--require`, Python `sitecustomize.py`, Electron `--host-resolver-rules` + SPKI hash) for uncooperative interpreted/Electron apps
-- [ ] **CONT-03**: Hardcoded-endpoint compiled Go and Rust test binaries (ignoring both `*_BASE_URL` and `HTTPS_PROXY`) route transparently through host `subrun serve` inside a Linux container
-- [ ] **CONT-04**: `ARTEX` runs unmodified inside Docker/OrbStack/Kali against host `subrun serve` with zero real credentials in the container
+- [x] **CONT-01**: Transparent TLS/SNI interception listener (non-`CONNECT`, direct port-443 SNI termination) works behind Linux `iptables`/`nftables` `REDIRECT`/`DNAT` rules for binaries that ignore `HTTPS_PROXY`
+- [x] **CONT-02**: Container wrapper (`subrun container` or sidecar compose/netns helper) launches an unmodified Docker/OrbStack/Kali container with CA trust + transparent redirect to host `subrun serve`; macOS launcher adds Tier 3 runtime/desktop hooks (`NODE_OPTIONS=--require`, Python `sitecustomize.py`, Electron `--host-resolver-rules` + SPKI hash) for uncooperative interpreted/Electron apps
+- [x] **CONT-03**: Hardcoded-endpoint compiled Go and Rust test binaries (ignoring both `*_BASE_URL` and `HTTPS_PROXY`) route transparently through host `subrun serve` inside a Linux container
+- [x] **CONT-04**: `ARTEX` runs unmodified inside Docker/OrbStack/Kali against host `subrun serve` with zero real credentials in the container
 
 ### Multi-Subscription Routing & VS Code `vscode.lm`
 
@@ -62,10 +62,10 @@
 | TOOL-02 | Phase 1 | Complete |
 | TOOL-03 | Phase 1 | Complete |
 | TOOL-04 | Phase 1 | Complete |
-| CONT-01 | Phase 2 | Pending |
-| CONT-02 | Phase 2 | Pending |
-| CONT-03 | Phase 2 | Pending |
-| CONT-04 | Phase 2 | Pending |
+| CONT-01 | Phase 2 | Complete |
+| CONT-02 | Phase 2 | Complete |
+| CONT-03 | Phase 2 | Complete |
+| CONT-04 | Phase 2 | Complete |
 | ROUT-01 | Phase 3 | Pending |
 | ROUT-02 | Phase 3 | Pending |
 | ROUT-03 | Phase 3 | Pending |

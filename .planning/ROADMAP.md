@@ -7,7 +7,7 @@
 ## Phases
 
 - [x] **Phase 1: Agentic Tool Calling & CLI Target Verification** - Translate OpenAI/Anthropic tool calling and structured outputs and verify against real Python, Go, and Rust CLIs
-- [ ] **Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali)** - Add transparent SNI port-443 interception and container sidecar/netns launcher to catch static Go/Rust binaries and run `ARTEX` unmodified
+- [x] **Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali)** - Add transparent SNI port-443 interception and container sidecar/netns launcher to catch static Go/Rust binaries and run `ARTEX` unmodified
 - [ ] **Phase 3: Multi-Subscription Pooling, Warm Sessions & VS Code Bridge** - Add model aliasing, session-sticky failover across `claude`/`copilot`/`agy`/`vscode-lm`, prefix-matched warm sessions, and live `vscode.lm` verification
 - [ ] **Phase 4: Qubes OS ProxyVM & Detonation VM Boundary** - Package transparent ProxyVM redirection, `qrexec`/vsock bridging, and TLS pinning diagnostics for air-gapped untrusted VMs
 
@@ -41,7 +41,7 @@ Plans:
 Plans:
 - [x] 02-01: Pure-Rust TLS ClientHello SNI parser, transparent SNI server (`--transparent-bind`), and real-socket TLS/passthrough integration tests
 - [x] 02-02: macOS Tier 3 runtime/Electron hooks (`src/hooks.rs`) and `subrun container` netns sidecar launcher (`src/container.rs`)
-- [ ] 02-03: Compiled static Go/Rust hostile fixtures, `scripts/smoke_phase2.sh`, and live OrbStack/Kali/ARTEX verification
+- [x] 02-03: Compiled static Go/Rust hostile fixtures, `scripts/smoke_phase2.sh`, and live OrbStack/Kali/ARTEX verification
 
 ### Phase 3: Multi-Subscription Pooling, Warm Sessions & VS Code Bridge
 **Goal**: Users can pool `claude`, `copilot`, `agy`, and VS Code `vscode.lm` behind one local endpoint with model aliasing, low-latency warm session reuse, and automatic pre-stream failover when a subscription hits rate limits.
@@ -71,6 +71,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
-| 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 2/3 | In progress | - |
+| 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 3/3 | Complete | 2026-12-29 |
 | 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/TBD | Not started | - |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |

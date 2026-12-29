@@ -17,10 +17,10 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 - ✓ `subrun exec` launcher (with `--mitm-only`) and `subrun serve` persistent daemon printing container/ProxyVM setup — v0.1
 - ✓ Automated test suite (13 tests, `clippy -D warnings` clean) and 3 live-verified hostile hardcoded-URL fixtures (`hostile_openai.py`, `hostile_anthropic.py`, `hostile_node.mjs`) — v0.1
 - ✓ Full OpenAI & Anthropic multi-turn tool calling (`tools`, `tool_choice`, `tool_calls`/`tool_use`, `role: "tool"`/`tool_result`), dual MCP + XML `<tool_call>` bridging (`--tool-bridge auto|mcp|xml`), structured JSON outputs, and 23/23 live `--mitm-only` smoke passes on `claude`, `copilot --acp`, and `agy acp` (41 tests, 0 clippy warnings) — Phase 1
+- ✓ Pure-Rust transparent TLS SNI listener (`--transparent-bind`), `subrun container` netns sidecar (`iptables` port-443 DNAT + hardened docker-arg isolation + guaranteed teardown), macOS Tier 3 hooks (`NODE_OPTIONS`, chained Python `sitecustomize.py`, `--electron` SPKI pin), and live OrbStack verification of static Go (`Proxy: nil`) + static Rust (`no_proxy()`) in Kali plus unmodified `artex-worker:local` & `artex:local` (62 tests, 0 clippy warnings, 0 leaked sidecars) — Phase 2
 
 ### Active
 
-- [ ] Container & detonation transparent interception (Docker/OrbStack/Kali sidecar or Linux rootless `netns` / `iptables` redirect) catching static Go/Rust binaries that ignore `HTTPS_PROXY`
 - [ ] Multi-subscription pooling, model aliasing, rate-limit failover across `claude`, `copilot`, `agy`, and live-verified VS Code `vscode.lm` bridge
 - [ ] Qubes OS `ProxyVM` & detonation VM transparent boundary mode (`vif+` redirect + `qrexec`/vsock transport, zero credentials on guest)
 - [ ] Additional API wire surfaces (OpenAI `/v1/responses`, Gemini `streamGenerateContent`) and clear TLS pinning diagnostics

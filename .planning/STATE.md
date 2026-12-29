@@ -1,12 +1,12 @@
 ---
 gsd_state_version: '1.0'
-status: executing
+status: planning
 progress:
   total_phases: 4
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 6
-  completed_plans: 5
-  percent: 42
+  completed_plans: 6
+  percent: 50
 ---
 
 # Project State
@@ -16,29 +16,30 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-29)
 
 **Core value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
-**Current focus:** Phase 2 — Container & Detonation Interception (Wave 2 complete; executing Wave 3: 02-03-PLAN.md)
+**Current focus:** Phase 3 — Multi-Subscription Pooling, Warm Sessions & VS Code Bridge
 
 ## Current Position
 
-Phase: 2 of 4 (Container & Detonation Interception (Docker / OrbStack / Kali))
-Plan: 3 of 3 in current phase
-Status: Executing Wave 3 (`02-03-PLAN.md`)
-Last activity: 2026-12-29 — Merged Phase 2 Wave 2 (`02-02`, 62/62 tests, 0 clippy warnings) to main; launching Wave 3 executor
+Phase: 3 of 4 (Multi-Subscription Pooling, Warm Sessions & VS Code Bridge)
+Plan: 0 of TBD in current phase
+Status: Ready for spec interview (`/gsd-spec-phase 3`)
+Last activity: 2026-12-29 — Closed Phase 2 (`02-01`..`02-03` complete; 62/62 tests, live Kali Go/Rust + `artex-worker:local` + `artex:local` verified with 0 leaked sidecars)
 
-Progress: [███░░░░░░░] 25%
+Progress: [█████░░░░░] 50%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 3
-- Average duration: ~9 min
-- Total execution time: 0.45 hours
+- Total plans completed: 6
+- Average duration: ~7 min
+- Total execution time: 0.72 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | ~27 min | ~9 min |
+| 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 3/3 | ~16 min | ~5 min |
 
 ## Accumulated Context
 
@@ -46,13 +47,13 @@ Progress: [███░░░░░░░] 25%
 
 Full log in `.planning/PROJECT.md`. Recent decisions affecting current work:
 
-- Phase 1: Dual tool-bridging (`--tool-bridge auto|mcp|xml`) with ephemeral localhost Streamable-HTTP `McpBridge` + pure `XmlToolCallParser` lookahead state machine (zero new deps, zero `unsafe`).
-- Phase 1: Isolated `COPILOT_HOME` to a per-process ephemeral `TempDir` on macOS + `COPILOT_PLUGIN_DIR_ONLY=true` + `--deny-tool=shell|write|read|url|memory` + `--allow-tool=subrun_tools`.
-- Phase 1: `ClaudeStreamParser` extracts `result.structured_output` and `StructuredOutput` `tool_use` payloads for `--json-schema` without leaking `stop_reason: "tool_use"`.
+- Phase 2: Pure-Rust TLS ClientHello SNI parser + `PrefixedStream` transparent listener (`--transparent-bind`) reuses the unified `axum::Router` and blocks `0.0.0.0/8` (OrbStack `0.250.250.254`), loopback, and private IPs on non-AI passthrough.
+- Phase 2: `subrun container` uses `nicolaka/netshoot:v0.14` netns sidecar (`--cap-add=NET_ADMIN` strictly on sidecar, never target), hardened `validate_target_docker_args`, `0o755` CA dir (`0o644` public PEMs only), and `SidecarGuard` cleanup.
+- Phase 2: `src/hooks.rs` chain-loads any shadowed downstream `sitecustomize.py` (fixing Homebrew Python 3.15) before patching `certifi` and `ssl.create_default_context`.
 
 ### Pending Todos
 
-- Optional local CLI install to exercise the 3 skipped real CLI probes in `scripts/smoke_phase1.sh`: `brew install llm charmbracelet/tap/mods aichat`.
+- Optional local CLI install for Phase 1's 3 skipped CLI probes: `brew install llm charmbracelet/tap/mods aichat`.
 
 ### Blockers/Concerns
 
@@ -66,6 +67,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-12-29 18:37
-Stopped at: Phase 1 complete and merged to `main`; ready to start `/gsd-spec-phase 2` (Docker/OrbStack/Kali transparent interception + `ARTEX`)
+Last session: 2026-12-29 19:23
+Stopped at: Phase 2 complete and merged to `main` (50% overall roadmap); ready for `/gsd-spec-phase 3`
 Resume file: None
