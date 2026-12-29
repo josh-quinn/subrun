@@ -1,13 +1,13 @@
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf, copy_bidirectional};
+use tokio::net::{TcpListener, TcpStream, lookup_host};
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::debug;
@@ -80,6 +80,7 @@ pub struct TransparentConfig {
     pub passthrough_port: u16,
     pub allow_private_passthrough: bool,
     pub read_timeout: Duration,
+    /// Optional upstream override honored only when `allow_private_passthrough` is `true` (tests).
     pub passthrough_connect_override: Option<SocketAddr>,
 }
 
@@ -90,6 +91,35 @@ impl Default for TransparentConfig {
             allow_private_passthrough: false,
             read_timeout: Duration::from_secs(10),
             passthrough_connect_override: None,
+        }
+    }
+}
+
+/// Returns `true` for non-public destination IPs blocked on transparent non-AI passthrough.
+///
+/// Rejects `0.0.0.0/8` (including OrbStack host gateway `0.250.250.254`), loopback, private
+/// RFC1918, link-local, broadcast, multicast, IPv6 unspecified/loopback/multicast/ULA/link-local,
+/// and IPv4-mapped IPv6 encodings of any blocked IPv4 address.
+pub fn is_blocked_passthrough_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.octets()[0] == 0
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_passthrough_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
         }
     }
 }
@@ -107,6 +137,7 @@ pub async fn serve_transparent(
 /// Serves direct port-443-style TLS connections using explicit `config` until `shutdown` resolves.
 ///
 /// Allowlisted AI SNI domains terminate TLS with ephemeral leaf certs and route to `router`.
+/// Non-allowlisted SNI domains tunnel raw TCP untouched with replayed ClientHello bytes.
 pub async fn serve_transparent_with_config(
     listener: TcpListener,
     ca: Arc<CertificateAuthority>,
@@ -114,6 +145,7 @@ pub async fn serve_transparent_with_config(
     mut shutdown: watch::Receiver<bool>,
     config: TransparentConfig,
 ) -> io::Result<()> {
+    let local_addr = listener.local_addr()?;
     loop {
         tokio::select! {
             changed = shutdown.changed() => {
@@ -127,7 +159,7 @@ pub async fn serve_transparent_with_config(
                 let router = router.clone();
                 let config = config.clone();
                 tokio::spawn(async move {
-                    if let Err(err) = handle_transparent_connection(stream, peer, ca, router, config).await {
+                    if let Err(err) = handle_transparent_connection(stream, peer, local_addr, ca, router, config).await {
                         debug!(peer = %peer, error = %err, "transparent SNI connection closed with error");
                     }
                 });
@@ -139,6 +171,7 @@ pub async fn serve_transparent_with_config(
 async fn handle_transparent_connection(
     mut stream: TcpStream,
     peer: SocketAddr,
+    local_addr: SocketAddr,
     ca: Arc<CertificateAuthority>,
     router: Router,
     config: TransparentConfig,
@@ -190,6 +223,68 @@ async fn handle_transparent_connection(
         return serve_tls_with_router(prefixed, ca, target_host, router).await;
     }
 
-    debug!(peer = %peer, host = %sni, "closing non-allowlisted transparent SNI connection (passthrough wired in Task 2)");
+    debug!(peer = %peer, host = %sni, "tunneling non-AI transparent SNI host untouched");
+    passthrough_tcp(stream, buf, &sni, local_addr, &config).await
+}
+
+async fn passthrough_tcp(
+    stream: TcpStream,
+    prefix: Vec<u8>,
+    sni: &str,
+    local_addr: SocketAddr,
+    config: &TransparentConfig,
+) -> io::Result<()> {
+    let target_addr = resolve_passthrough_target(sni, local_addr, config).await?;
+    let mut upstream = tokio::time::timeout(config.read_timeout, TcpStream::connect(target_addr))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "passthrough connect timed out"))??;
+
+    let mut prefixed = PrefixedStream::new(prefix, stream);
+    let _ = copy_bidirectional(&mut prefixed, &mut upstream).await?;
     Ok(())
+}
+
+async fn resolve_passthrough_target(
+    sni: &str,
+    local_addr: SocketAddr,
+    config: &TransparentConfig,
+) -> io::Result<SocketAddr> {
+    let candidates: Vec<SocketAddr> = if config.allow_private_passthrough
+        && let Some(override_addr) = config.passthrough_connect_override
+    {
+        vec![override_addr]
+    } else if let Ok(ip) = sni.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, config.passthrough_port)]
+    } else {
+        lookup_host((sni, config.passthrough_port))
+            .await?
+            .collect()
+    };
+
+    if candidates.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no upstream addresses resolved for passthrough SNI",
+        ));
+    }
+
+    for addr in candidates {
+        if !config.allow_private_passthrough && is_blocked_passthrough_ip(addr.ip()) {
+            continue;
+        }
+        if is_self_listener_target(addr, local_addr) {
+            continue;
+        }
+        return Ok(addr);
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "passthrough destination blocked by SSRF/loop guard",
+    ))
+}
+
+fn is_self_listener_target(addr: SocketAddr, local_addr: SocketAddr) -> bool {
+    addr.port() == local_addr.port()
+        && (addr.ip().is_loopback() || addr.ip().is_unspecified() || addr.ip() == local_addr.ip())
 }

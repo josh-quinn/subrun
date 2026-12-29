@@ -77,6 +77,9 @@ pub fn parse_client_hello_sni(buf: &[u8]) -> SniParseResult {
     let mut expected_handshake_len: Option<usize> = None;
 
     while pos < buf.len() {
+        if pos > MAX_CLIENT_HELLO_WIRE_BYTES {
+            return SniParseResult::Malformed("ClientHello exceeds max wire size");
+        }
         if buf[pos] != TLS_CONTENT_TYPE_HANDSHAKE {
             return SniParseResult::Malformed("non-handshake record inside ClientHello");
         }
@@ -128,6 +131,10 @@ pub fn parse_client_hello_sni(buf: &[u8]) -> SniParseResult {
         {
             return parse_client_hello_body(&handshake[TLS_HANDSHAKE_HEADER_LEN..total_len]);
         }
+    }
+
+    if buf.len() > MAX_CLIENT_HELLO_WIRE_BYTES {
+        return SniParseResult::Malformed("ClientHello exceeds max wire size");
     }
 
     SniParseResult::NeedMoreBytes

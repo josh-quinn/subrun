@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::io::Cursor as StdCursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use reqwest::{Certificate, Client, Proxy};
 use rustls::pki_types::ServerName;
@@ -1113,6 +1115,127 @@ async fn transparent_sni_intercepts_openai_tool_stream_and_anthropic_stream_with
     assert!(anthropic_sse.contains("event: content_block_delta"));
     assert!(anthropic_sse.contains("Transparent Anthropic OK."));
     assert!(anthropic_sse.contains("event: message_stop"));
+
+    let _ = shutdown.send(true);
+}
+
+fn build_raw_client_hello_for_test(hostname: &str) -> Vec<u8> {
+    let name = hostname.as_bytes();
+    let mut list = Vec::with_capacity(3 + name.len());
+    list.push(0x00);
+    list.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    list.extend_from_slice(name);
+
+    let mut ext = Vec::with_capacity(6 + list.len());
+    ext.extend_from_slice(&0x0000u16.to_be_bytes());
+    ext.extend_from_slice(&((2 + list.len()) as u16).to_be_bytes());
+    ext.extend_from_slice(&(list.len() as u16).to_be_bytes());
+    ext.extend_from_slice(&list);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&[0x03, 0x03]);
+    body.extend_from_slice(&[0x77; 32]);
+    body.push(0);
+    body.extend_from_slice(&2u16.to_be_bytes());
+    body.extend_from_slice(&[0x13, 0x01]);
+    body.push(1);
+    body.push(0);
+    body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+    body.extend_from_slice(&ext);
+
+    let mut hs = Vec::with_capacity(4 + body.len());
+    hs.push(0x01);
+    let len = body.len();
+    hs.push(((len >> 16) & 0xff) as u8);
+    hs.push(((len >> 8) & 0xff) as u8);
+    hs.push((len & 0xff) as u8);
+    hs.extend_from_slice(&body);
+
+    let mut rec = Vec::with_capacity(5 + hs.len());
+    rec.push(0x16);
+    rec.extend_from_slice(&[0x03, 0x01]);
+    rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+    rec.extend_from_slice(&hs);
+    rec
+}
+
+#[tokio::test]
+async fn transparent_sni_non_ai_passthrough_replays_raw_client_hello_verbatim() {
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    let expected_hello = build_raw_client_hello_for_test("example.invalid");
+    let expected_len = expected_hello.len();
+
+    let upstream_task = tokio::spawn(async move {
+        let (mut sock, _) = upstream_listener.accept().await.unwrap();
+        let mut received = vec![0u8; expected_len];
+        sock.read_exact(&mut received).await.unwrap();
+        sock.write_all(b"RAW-UPSTREAM-MARKER").await.unwrap();
+        sock.flush().await.unwrap();
+        received
+    });
+
+    let backend = Arc::new(ScriptedBackend::default());
+    let config = TransparentConfig {
+        passthrough_port: upstream_addr.port(),
+        allow_private_passthrough: true,
+        read_timeout: Duration::from_secs(5),
+        passthrough_connect_override: Some(upstream_addr),
+    };
+    let (port, _client_cfg, shutdown) = start_transparent_proxy(backend, config).await;
+
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    client.write_all(&expected_hello).await.unwrap();
+    client.flush().await.unwrap();
+
+    let mut marker = [0u8; 19];
+    client.read_exact(&mut marker).await.unwrap();
+    assert_eq!(&marker, b"RAW-UPSTREAM-MARKER");
+
+    let upstream_seen = upstream_task.await.unwrap();
+    assert_eq!(upstream_seen, expected_hello);
+
+    let _ = shutdown.send(true);
+}
+
+#[tokio::test]
+async fn transparent_sni_default_blocks_loopback_passthrough_target() {
+    let trap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_port = trap_listener.local_addr().unwrap().port();
+    let trap_hit = Arc::new(AtomicBool::new(false));
+    let trap_hit_clone = Arc::clone(&trap_hit);
+    let trap_task = tokio::spawn(async move {
+        if tokio::time::timeout(Duration::from_millis(300), trap_listener.accept())
+            .await
+            .is_ok()
+        {
+            trap_hit_clone.store(true, Ordering::SeqCst);
+        }
+    });
+
+    let backend = Arc::new(ScriptedBackend::default());
+    let config = TransparentConfig {
+        passthrough_port: trap_port,
+        allow_private_passthrough: false,
+        read_timeout: Duration::from_secs(5),
+        passthrough_connect_override: None,
+    };
+    let (port, _client_cfg, shutdown) = start_transparent_proxy(backend, config).await;
+
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let loopback_hello = build_raw_client_hello_for_test("127.0.0.1");
+    client.write_all(&loopback_hello).await.unwrap();
+    client.flush().await.unwrap();
+
+    let mut buf = [0u8; 64];
+    let n = client.read(&mut buf).await.unwrap();
+    assert_eq!(n, 0, "expected blocked loopback passthrough to close cleanly");
+
+    trap_task.await.unwrap();
+    assert!(
+        !trap_hit.load(Ordering::SeqCst),
+        "transparent passthrough must not connect to loopback target"
+    );
 
     let _ = shutdown.send(true);
 }
