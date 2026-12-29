@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
@@ -29,6 +30,8 @@ pub struct AcpConfig {
     pub backend: BackendId,
     pub program: String,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub isolate_copilot_home: bool,
     pub cwd: PathBuf,
     pub tool_bridge: ToolBridgeMode,
     pub capture_grace: Duration,
@@ -43,12 +46,19 @@ impl AcpConfig {
                 "--acp".to_owned(),
                 "--disable-builtin-mcps".to_owned(),
                 "--no-custom-instructions".to_owned(),
+                "--disallow-temp-dir".to_owned(),
                 "--deny-tool=shell".to_owned(),
                 "--deny-tool=write".to_owned(),
                 "--deny-tool=read".to_owned(),
                 "--deny-tool=url".to_owned(),
                 "--deny-tool=memory".to_owned(),
+                format!("--allow-tool={MCP_SERVER_NAME}"),
             ],
+            env: vec![
+                ("COPILOT_PLUGIN_DIR_ONLY".to_owned(), "true".to_owned()),
+                ("COPILOT_AUTO_UPDATE".to_owned(), "false".to_owned()),
+            ],
+            isolate_copilot_home: cfg!(target_os = "macos"),
             cwd: PathBuf::from("/tmp"),
             tool_bridge: ToolBridgeMode::Auto,
             capture_grace: DEFAULT_MCP_CAPTURE_GRACE,
@@ -64,6 +74,8 @@ impl AcpConfig {
                 "--sandbox".to_owned(),
                 "--include-default-customizations=false".to_owned(),
             ],
+            env: Vec::new(),
+            isolate_copilot_home: false,
             cwd: PathBuf::from("/tmp"),
             tool_bridge: ToolBridgeMode::Auto,
             capture_grace: DEFAULT_MCP_CAPTURE_GRACE,
@@ -397,17 +409,27 @@ struct AcpProcess {
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    _isolated_home: Option<TempDir>,
     next_id: u64,
 }
 
 impl AcpProcess {
     async fn spawn(config: &AcpConfig) -> Result<Self, BackendError> {
-        let mut child = Command::new(&config.program)
-            .args(&config.args)
+        let mut cmd = Command::new(&config.program);
+        cmd.args(&config.args)
+            .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        let isolated_home = if config.isolate_copilot_home {
+            let temp_dir = TempDir::new()?;
+            cmd.env("COPILOT_HOME", temp_dir.path());
+            Some(temp_dir)
+        } else {
+            None
+        };
+        let mut child = cmd
             .spawn()
             .map_err(|source| BackendError::SpawnFailed {
                 backend: config.backend,
@@ -444,6 +466,7 @@ impl AcpProcess {
             stdin,
             lines: BufReader::new(stdout).lines(),
             stderr_tail,
+            _isolated_home: isolated_home,
             next_id: 1,
         };
         proc.initialize(config.backend).await?;

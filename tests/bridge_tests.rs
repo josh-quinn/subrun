@@ -225,6 +225,7 @@ fn xml_tool_prompt_and_json_prompt_respect_tool_choice_and_format() {
     let auto_prompt = build_xml_tool_prompt(&refs, &ToolChoice::Auto);
     assert!(auto_prompt.contains("get_weather") && auto_prompt.contains("add_numbers"));
     assert!(auto_prompt.contains("<tool_call>"));
+    assert!(auto_prompt.contains("external proxy"));
 
     let required_prompt = build_xml_tool_prompt(&refs, &ToolChoice::Required);
     assert!(required_prompt.contains("MUST emit at least one <tool_call>"));
@@ -654,6 +655,7 @@ fn acp_configs_deny_builtin_tools_and_permission_parser_precedes_generic_id_resp
     assert!(copilot.args.contains(&"--acp".to_owned()));
     assert!(copilot.args.contains(&"--disable-builtin-mcps".to_owned()));
     assert!(copilot.args.contains(&"--no-custom-instructions".to_owned()));
+    assert!(copilot.args.contains(&"--disallow-temp-dir".to_owned()));
     for kind in ["shell", "write", "read", "url", "memory"] {
         assert!(
             copilot.args.contains(&format!("--deny-tool={kind}")),
@@ -661,6 +663,24 @@ fn acp_configs_deny_builtin_tools_and_permission_parser_precedes_generic_id_resp
             copilot.args
         );
     }
+    assert!(
+        copilot
+            .args
+            .contains(&format!("--allow-tool={MCP_SERVER_NAME}")),
+        "missing --allow-tool={MCP_SERVER_NAME} in {:?}",
+        copilot.args
+    );
+    assert!(
+        copilot
+            .env
+            .contains(&("COPILOT_PLUGIN_DIR_ONLY".to_owned(), "true".to_owned()))
+    );
+    assert!(
+        copilot
+            .env
+            .contains(&("COPILOT_AUTO_UPDATE".to_owned(), "false".to_owned()))
+    );
+    assert_eq!(copilot.isolate_copilot_home, cfg!(target_os = "macos"));
 
     let agy = AcpConfig::agy();
     assert!(agy.args.contains(&"acp".to_owned()));
@@ -670,6 +690,8 @@ fn acp_configs_deny_builtin_tools_and_permission_parser_precedes_generic_id_resp
             .contains(&"--include-default-customizations=false".to_owned())
     );
     assert!(!agy.args.iter().any(|a| a.contains("dangerously-skip-permissions")));
+    assert!(agy.env.is_empty());
+    assert!(!agy.isolate_copilot_home);
 
     assert_eq!(
         build_acp_session_new_params(Path::new("/tmp"), None),
@@ -950,6 +972,8 @@ for line in sys.stdin:
         backend: subrun::domain::BackendId::Copilot,
         program: fake_acp_fallback,
         args: Vec::new(),
+        env: Vec::new(),
+        isolate_copilot_home: false,
         cwd: dir.path().to_path_buf(),
         tool_bridge: ToolBridgeMode::Auto,
         capture_grace: Duration::from_millis(20),
@@ -1028,6 +1052,8 @@ for line in sys.stdin:
         backend: subrun::domain::BackendId::Agy,
         program: fake_acp_mcp,
         args: Vec::new(),
+        env: Vec::new(),
+        isolate_copilot_home: false,
         cwd: dir.path().to_path_buf(),
         tool_bridge: ToolBridgeMode::Mcp,
         capture_grace: Duration::from_millis(40),
@@ -1066,6 +1092,71 @@ for line in sys.stdin:
     assert_eq!(perms["r2"], json!({ "outcome": "selected", "optionId": "allow" }));
     let cancel = lines.next().unwrap();
     assert_eq!(cancel["cancel_method"], json!("session/cancel"));
+}
+
+#[tokio::test]
+async fn acp_backend_isolates_copilot_home_and_cleans_up_on_drop() {
+    let dir = TempDir::new().unwrap();
+    let fake_acp = write_executable_script(
+        &dir,
+        "fake_copilot_env.py",
+        r#"#!/usr/bin/env python3
+import json, os, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"s-env"}}), flush=True)
+    elif method == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        payload = json.dumps({
+            "copilot_home": os.environ.get("COPILOT_HOME", ""),
+            "plugin_dir_only": os.environ.get("COPILOT_PLUGIN_DIR_ONLY", ""),
+            "exists": os.path.isdir(os.environ.get("COPILOT_HOME", "")),
+        })
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":payload}}}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}}), flush=True)
+"#,
+    );
+
+    let backend = AcpBackend::new(AcpConfig {
+        backend: subrun::domain::BackendId::Copilot,
+        program: fake_acp,
+        args: Vec::new(),
+        env: vec![("COPILOT_PLUGIN_DIR_ONLY".to_owned(), "true".to_owned())],
+        isolate_copilot_home: true,
+        cwd: dir.path().to_path_buf(),
+        tool_bridge: ToolBridgeMode::Auto,
+        capture_grace: Duration::from_millis(20),
+    });
+
+    let mut req = tool_request(ToolChoice::None, OutputFormat::Text);
+    req.tools.clear();
+    let events = drain_events(backend.complete(req).await.unwrap())
+        .await
+        .unwrap();
+    let observed: Value = serde_json::from_str(&collect_text(&events)).unwrap();
+    let copilot_home = observed["copilot_home"].as_str().unwrap();
+    assert!(!copilot_home.is_empty());
+    assert_eq!(observed["exists"], json!(true));
+    assert_eq!(observed["plugin_dir_only"], json!("true"));
+    if let Ok(home) = std::env::var("HOME") {
+        assert_ne!(Path::new(copilot_home), Path::new(&home).join(".copilot"));
+    }
+
+    drop(backend);
+    let mut removed = false;
+    for _ in 0..40 {
+        if !Path::new(copilot_home).exists() {
+            removed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(removed, "isolated COPILOT_HOME {copilot_home} persisted after drop");
 }
 
 #[test]

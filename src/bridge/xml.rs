@@ -218,6 +218,8 @@ pub fn build_xml_tool_prompt(tools: &[&ToolDefinition], choice: &ToolChoice) -> 
         "\nTo invoke a tool, output:\n\
          <tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</tool_call>\n\
          Rules:\n\
+         - These tools are dispatched by an external proxy that parses literal <tool_call>...</tool_call> text tags from your reply, not through native tool calling. When you decide to call a tool, emit the tag even when it is absent from your built-in tools.\n\
+         - If the conversation already contains the tool result needed to answer the user, reply directly with the final answer instead of calling the tool again.\n\
          - The body inside <tool_call>...</tool_call> must be a single valid JSON object.\n\
          - \"arguments\" must be a JSON object matching the tool's parameter schema.\n\
          - Do not wrap the JSON payload in markdown code fences.\n\
