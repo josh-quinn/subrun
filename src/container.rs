@@ -11,9 +11,9 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::backend::AnyBackend;
+use crate::config;
 use crate::domain::{BackendError, BackendId, ToolBridgeMode};
-use crate::launcher::DUMMY_API_KEY;
+use crate::launcher::{DUMMY_API_KEY, LauncherError, build_configured_backend};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
 use crate::proxy::mitm::serve_mitm;
 use crate::proxy::router::build_router;
@@ -97,6 +97,8 @@ pub enum ContainerError {
     SidecarStart(String),
     #[error("timed out waiting for netns sidecar readiness marker")]
     SidecarTimeout,
+    #[error(transparent)]
+    Launcher(#[from] LauncherError),
     #[error("backend error: {0}")]
     Backend(#[from] BackendError),
     #[error("CA error: {0}")]
@@ -107,9 +109,11 @@ pub enum ContainerError {
 
 #[derive(Debug, Clone)]
 pub struct ContainerOptions {
-    pub backend: BackendId,
+    pub backend: Option<BackendId>,
+    pub pool: Option<Vec<BackendId>>,
+    pub config_path: Option<PathBuf>,
     pub tool_bridge: ToolBridgeMode,
-    pub vscode_lm_url: String,
+    pub vscode_lm_url: Option<String>,
     pub sidecar_image: String,
     pub bind_host: String,
     pub docker_args: Vec<String>,
@@ -374,12 +378,17 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
     let ca = Arc::new(CertificateAuthority::generate()?);
     let bundle = ca.write_bundle(&ca_dir)?;
 
-    let backend = Arc::new(AnyBackend::new(
+    let default_cfg = config::default_config_path();
+    let (backend, primary_backend) = build_configured_backend(
         opts.backend,
-        opts.vscode_lm_url,
+        opts.pool.as_deref(),
+        opts.config_path.as_deref(),
+        default_cfg.as_deref(),
+        opts.vscode_lm_url.as_deref(),
+        None,
         opts.tool_bridge,
-    )?);
-    let router = build_router(backend, opts.backend);
+    )?;
+    let router = build_router(backend, primary_backend);
 
     let bind_host = opts.bind_host.as_str();
     let http_listener = TcpListener::bind((bind_host, 0)).await?;
@@ -436,7 +445,7 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
     }
 
     info!(
-        backend = %opts.backend,
+        backend = %primary_backend,
         tool_bridge = %opts.tool_bridge,
         sidecar = %sidecar_name,
         http_port,

@@ -4,9 +4,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
+use subrun::config::parse_pool_arg;
 use subrun::container::{ContainerOptions, DEFAULT_SIDECAR_IMAGE, run_container};
 use subrun::domain::{BackendId, ToolBridgeMode};
-use subrun::launcher::{DEFAULT_VSCODE_LM_URL, ExecOptions, ServeOptions, run_exec, run_serve};
+use subrun::launcher::{ExecOptions, ServeOptions, run_exec, run_serve};
 
 #[derive(Debug, Parser)]
 #[command(name = "subrun", version, about = "Zero-fork AI subscription proxy runner")]
@@ -19,12 +20,18 @@ struct Cli {
 enum Commands {
     /// Run a target command behind the ephemeral Tier 1 + Tier 2 proxy.
     Exec {
-        #[arg(long, value_enum)]
-        backend: BackendId,
+        #[arg(long, value_enum, conflicts_with = "pool")]
+        backend: Option<BackendId>,
+        /// Comma-separated pool order (e.g. claude,copilot,agy,vscode-lm).
+        #[arg(long, value_name = "BACKENDS", conflicts_with = "backend")]
+        pool: Option<String>,
+        /// Optional JSON config path (defaults to ~/.config/subrun/config.json when present).
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = ToolBridgeMode::Auto)]
         tool_bridge: ToolBridgeMode,
-        #[arg(long, default_value = DEFAULT_VSCODE_LM_URL)]
-        vscode_lm_url: String,
+        #[arg(long)]
+        vscode_lm_url: Option<String>,
         /// Omit OPENAI_BASE_URL and ANTHROPIC_BASE_URL to force selective TLS MITM interception.
         #[arg(long)]
         mitm_only: bool,
@@ -41,12 +48,18 @@ enum Commands {
     },
     /// Run an unmodified container behind ephemeral host listeners and a netns sidecar.
     Container {
-        #[arg(long, value_enum)]
-        backend: BackendId,
+        #[arg(long, value_enum, conflicts_with = "pool")]
+        backend: Option<BackendId>,
+        /// Comma-separated pool order (e.g. claude,copilot,agy,vscode-lm).
+        #[arg(long, value_name = "BACKENDS", conflicts_with = "backend")]
+        pool: Option<String>,
+        /// Optional JSON config path (defaults to ~/.config/subrun/config.json when present).
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = ToolBridgeMode::Auto)]
         tool_bridge: ToolBridgeMode,
-        #[arg(long, default_value = DEFAULT_VSCODE_LM_URL)]
-        vscode_lm_url: String,
+        #[arg(long)]
+        vscode_lm_url: Option<String>,
         #[arg(long, default_value = DEFAULT_SIDECAR_IMAGE)]
         sidecar_image: String,
         #[arg(long, default_value = "0.0.0.0")]
@@ -58,8 +71,14 @@ enum Commands {
     },
     /// Run the HTTP facade and selective MITM proxy until Ctrl-C.
     Serve {
-        #[arg(long, value_enum)]
-        backend: BackendId,
+        #[arg(long, value_enum, conflicts_with = "pool")]
+        backend: Option<BackendId>,
+        /// Comma-separated pool order (e.g. claude,copilot,agy,vscode-lm).
+        #[arg(long, value_name = "BACKENDS", conflicts_with = "backend")]
+        pool: Option<String>,
+        /// Optional JSON config path (defaults to ~/.config/subrun/config.json when present).
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = ToolBridgeMode::Auto)]
         tool_bridge: ToolBridgeMode,
         #[arg(long, default_value = "127.0.0.1:8787")]
@@ -71,8 +90,8 @@ enum Commands {
         transparent_bind: Option<String>,
         #[arg(long)]
         ca_dir: Option<PathBuf>,
-        #[arg(long, default_value = DEFAULT_VSCODE_LM_URL)]
-        vscode_lm_url: String,
+        #[arg(long)]
+        vscode_lm_url: Option<String>,
         #[arg(long)]
         verbose: bool,
     },
@@ -94,6 +113,8 @@ async fn main() -> ExitCode {
     let result: Result<i32, String> = match cli.command {
         Commands::Exec {
             backend,
+            pool,
+            config,
             tool_bridge,
             vscode_lm_url,
             mitm_only,
@@ -101,37 +122,51 @@ async fn main() -> ExitCode {
             no_tier3_hooks,
             command,
             ..
-        } => run_exec(ExecOptions {
-            backend,
-            tool_bridge,
-            vscode_lm_url,
-            mitm_only,
-            tier3_hooks: !no_tier3_hooks,
-            electron,
-            command,
-        })
-        .await
-        .map_err(|err| err.to_string()),
+        } => match pool.as_deref().map(parse_pool_arg).transpose() {
+            Ok(parsed_pool) => run_exec(ExecOptions {
+                backend,
+                pool: parsed_pool,
+                config_path: config,
+                tool_bridge,
+                vscode_lm_url,
+                mitm_only,
+                tier3_hooks: !no_tier3_hooks,
+                electron,
+                command,
+            })
+            .await
+            .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        },
         Commands::Container {
             backend,
+            pool,
+            config,
             tool_bridge,
             vscode_lm_url,
             sidecar_image,
             bind_host,
             docker_args,
             ..
-        } => run_container(ContainerOptions {
-            backend,
-            tool_bridge,
-            vscode_lm_url,
-            sidecar_image,
-            bind_host,
-            docker_args,
-        })
-        .await
-        .map_err(|err| err.to_string()),
+        } => match pool.as_deref().map(parse_pool_arg).transpose() {
+            Ok(parsed_pool) => run_container(ContainerOptions {
+                backend,
+                pool: parsed_pool,
+                config_path: config,
+                tool_bridge,
+                vscode_lm_url,
+                sidecar_image,
+                bind_host,
+                docker_args,
+            })
+            .await
+            .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        },
         Commands::Serve {
             backend,
+            pool,
+            config,
             tool_bridge,
             bind,
             mitm_bind,
@@ -139,17 +174,22 @@ async fn main() -> ExitCode {
             ca_dir,
             vscode_lm_url,
             ..
-        } => run_serve(ServeOptions {
-            backend,
-            tool_bridge,
-            bind,
-            mitm_bind,
-            transparent_bind,
-            ca_dir,
-            vscode_lm_url,
-        })
-        .await
-        .map_err(|err| err.to_string()),
+        } => match pool.as_deref().map(parse_pool_arg).transpose() {
+            Ok(parsed_pool) => run_serve(ServeOptions {
+                backend,
+                pool: parsed_pool,
+                config_path: config,
+                tool_bridge,
+                bind,
+                mitm_bind,
+                transparent_bind,
+                ca_dir,
+                vscode_lm_url,
+            })
+            .await
+            .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        },
     };
 
     match result {

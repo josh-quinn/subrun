@@ -11,7 +11,8 @@ use subrun::domain::{
 use subrun::protocol::ProtocolError;
 use subrun::hooks::{build_electron_args, spki_pin_sha256_base64, write_tier3_hooks};
 use subrun::launcher::{
-    DEFAULT_VSCODE_LM_URL, ExecOptions, ServeOptions, build_child_env, build_tier3_env,
+    DEFAULT_VSCODE_LM_URL, ExecOptions, LauncherError, ServeOptions, build_child_env,
+    build_configured_backend, build_tier3_env,
 };
 use subrun::protocol::anthropic::{
     AnthropicStreamEncoder, encode_non_streaming_response as anthropic_non_streaming,
@@ -1027,13 +1028,15 @@ fn anthropic_stream_and_json_encode_parallel_tool_use_with_exact_ordering() {
 #[test]
 fn serve_options_and_cli_expose_optional_transparent_bind() {
     let default_opts = ServeOptions {
-        backend: subrun::domain::BackendId::Claude,
+        backend: Some(subrun::domain::BackendId::Claude),
+        pool: None,
+        config_path: None,
         tool_bridge: subrun::domain::ToolBridgeMode::Auto,
         bind: "127.0.0.1:0".to_owned(),
         mitm_bind: "127.0.0.1:0".to_owned(),
         transparent_bind: None,
         ca_dir: None,
-        vscode_lm_url: DEFAULT_VSCODE_LM_URL.to_owned(),
+        vscode_lm_url: Some(DEFAULT_VSCODE_LM_URL.to_owned()),
     };
     assert!(default_opts.transparent_bind.is_none());
 
@@ -1094,9 +1097,11 @@ fn exec_options_tier3_wiring_and_cli_help_flags() {
     let bundle = ca.write_bundle(td.path()).expect("write CA bundle");
 
     let disabled = ExecOptions {
-        backend: subrun::domain::BackendId::Claude,
+        backend: Some(subrun::domain::BackendId::Claude),
+        pool: None,
+        config_path: None,
         tool_bridge: subrun::domain::ToolBridgeMode::Auto,
-        vscode_lm_url: DEFAULT_VSCODE_LM_URL.to_owned(),
+        vscode_lm_url: Some(DEFAULT_VSCODE_LM_URL.to_owned()),
         mitm_only: false,
         tier3_hooks: false,
         electron: false,
@@ -1154,6 +1159,8 @@ fn exec_options_tier3_wiring_and_cli_help_flags() {
     let container_stdout = String::from_utf8(container_help.stdout).unwrap();
     for flag in [
         "--backend",
+        "--pool",
+        "--config",
         "--tool-bridge",
         "--sidecar-image",
         "--bind-host",
@@ -1162,5 +1169,156 @@ fn exec_options_tier3_wiring_and_cli_help_flags() {
             container_stdout.contains(flag),
             "missing {flag} in container --help: {container_stdout}"
         );
+    }
+}
+
+#[tokio::test]
+async fn cli_exposes_config_and_pool_and_build_configured_backend_enforces_precedence() {
+    use subrun::backend::AnyBackend;
+    use subrun::config::ConfigError;
+    use subrun::domain::{BackendId, ToolBridgeMode};
+
+    for subcmd in ["exec", "serve", "container"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
+            .args([subcmd, "--help"])
+            .output()
+            .expect("run subrun --help");
+        assert!(output.status.success(), "{subcmd} --help failed");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        for flag in ["--config", "--pool", "--backend"] {
+            assert!(
+                stdout.contains(flag),
+                "missing {flag} in {subcmd} --help: {stdout}"
+            );
+        }
+    }
+
+    // Passing --backend and --pool together is rejected by clap.
+    let conflict = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
+        .args([
+            "exec",
+            "--backend",
+            "claude",
+            "--pool",
+            "claude,copilot",
+            "--",
+            "true",
+        ])
+        .output()
+        .expect("run conflict check");
+    assert!(!conflict.status.success());
+
+    // Omitting --backend, --pool, and config fails closed (isolated HOME).
+    let td = tempfile::TempDir::new().expect("tempdir");
+    let missing = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
+        .env("HOME", td.path())
+        .args(["exec", "--", "true"])
+        .output()
+        .expect("run missing backend check");
+    assert!(!missing.status.success());
+
+    let missing_err = build_configured_backend(
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        ToolBridgeMode::Auto,
+    );
+    assert!(matches!(
+        missing_err,
+        Err(LauncherError::Config(ConfigError::MissingBackendOrPool))
+    ));
+
+    // --pool without a config file constructs an ordered PooledBackend.
+    let (pooled, primary) = build_configured_backend(
+        None,
+        Some(&[BackendId::Claude, BackendId::Copilot]),
+        None,
+        None,
+        None,
+        None,
+        ToolBridgeMode::Auto,
+    )
+    .expect("pool builds");
+    assert_eq!(primary, BackendId::Claude);
+    match pooled.as_ref() {
+        AnyBackend::Pool(p) => assert_eq!(p.member_ids(), vec![BackendId::Claude, BackendId::Copilot]),
+        _ => panic!("expected AnyBackend::Pool"),
+    }
+
+    // Single backend without aliases/quotas returns direct variant.
+    let (direct, direct_id) = build_configured_backend(
+        Some(BackendId::Claude),
+        None,
+        None,
+        None,
+        None,
+        None,
+        ToolBridgeMode::Auto,
+    )
+    .expect("direct builds");
+    assert_eq!(direct_id, BackendId::Claude);
+    assert!(matches!(direct.as_ref(), AnyBackend::Claude(_)));
+
+    // Single-backend config with non-empty quotas wraps in AnyBackend::Pool.
+    let quota_cfg = td.path().join("quota-config.json");
+    std::fs::write(
+        &quota_cfg,
+        r#"{
+            "pool": ["claude"],
+            "quotas": {
+                "claude": { "window_5h": { "limit_requests": 10, "limit_tokens": 0 } }
+            },
+            "vscode_lm": { "url": "http://127.0.0.1:4123/v1/chat/completions" }
+        }"#,
+    )
+    .unwrap();
+    let (quota_backend, quota_primary) = build_configured_backend(
+        None,
+        None,
+        Some(&quota_cfg),
+        None,
+        None,
+        None,
+        ToolBridgeMode::Auto,
+    )
+    .expect("quota config builds");
+    assert_eq!(quota_primary, BackendId::Claude);
+    assert!(matches!(quota_backend.as_ref(), AnyBackend::Pool(_)));
+
+    // CLI --pool overrides config pool while preserving config quotas.
+    let (override_backend, override_primary) = build_configured_backend(
+        None,
+        Some(&[BackendId::Agy, BackendId::Copilot]),
+        Some(&quota_cfg),
+        None,
+        None,
+        None,
+        ToolBridgeMode::Auto,
+    )
+    .expect("override builds");
+    assert_eq!(override_primary, BackendId::Agy);
+    match override_backend.as_ref() {
+        AnyBackend::Pool(p) => assert_eq!(p.member_ids(), vec![BackendId::Agy, BackendId::Copilot]),
+        _ => panic!("expected AnyBackend::Pool"),
+    }
+
+    // CLI --backend overrides config pool while keeping config quotas (still wrapped in Pool).
+    let (single_override, single_override_id) = build_configured_backend(
+        Some(BackendId::VscodeLm),
+        None,
+        Some(&quota_cfg),
+        None,
+        None,
+        None,
+        ToolBridgeMode::Auto,
+    )
+    .expect("single override builds");
+    assert_eq!(single_override_id, BackendId::VscodeLm);
+    match single_override.as_ref() {
+        AnyBackend::Pool(p) => assert_eq!(p.member_ids(), vec![BackendId::VscodeLm]),
+        _ => panic!("expected AnyBackend::Pool when config has quotas"),
     }
 }

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +12,8 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::backend::AnyBackend;
+use crate::backend::pool::{PoolConfig, PoolMember, PooledBackend};
+use crate::config::{self, ConfigError};
 use crate::domain::{BackendError, BackendId, ToolBridgeMode};
 use crate::hooks::{self, HookArtifacts, HookError};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
@@ -26,6 +28,8 @@ pub const DUMMY_API_KEY: &str = "sk-subrun-local";
 pub enum LauncherError {
     #[error("no command provided for `subrun exec`")]
     EmptyCommand,
+    #[error("config error: {0}")]
+    Config(#[from] ConfigError),
     #[error("backend error: {0}")]
     Backend(#[from] BackendError),
     #[error("CA error: {0}")]
@@ -38,9 +42,11 @@ pub enum LauncherError {
 
 #[derive(Debug, Clone)]
 pub struct ExecOptions {
-    pub backend: BackendId,
+    pub backend: Option<BackendId>,
+    pub pool: Option<Vec<BackendId>>,
+    pub config_path: Option<PathBuf>,
     pub tool_bridge: ToolBridgeMode,
-    pub vscode_lm_url: String,
+    pub vscode_lm_url: Option<String>,
     pub mitm_only: bool,
     pub tier3_hooks: bool,
     pub electron: bool,
@@ -49,13 +55,69 @@ pub struct ExecOptions {
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
-    pub backend: BackendId,
+    pub backend: Option<BackendId>,
+    pub pool: Option<Vec<BackendId>>,
+    pub config_path: Option<PathBuf>,
     pub tool_bridge: ToolBridgeMode,
     pub bind: String,
     pub mitm_bind: String,
     pub transparent_bind: Option<String>,
     pub ca_dir: Option<PathBuf>,
-    pub vscode_lm_url: String,
+    pub vscode_lm_url: Option<String>,
+}
+
+/// Builds a configured single backend or [`PooledBackend`] from CLI overrides and optional JSON config.
+///
+/// Wraps in [`AnyBackend::Pool`] whenever multiple backends, aliases, or quotas are configured so
+/// single-backend configs with `quotas` or `aliases` still enforce policy.
+pub fn build_configured_backend(
+    backend: Option<BackendId>,
+    pool: Option<&[BackendId]>,
+    config_path: Option<&Path>,
+    default_config_path: Option<&Path>,
+    vscode_lm_url: Option<&str>,
+    vscode_lm_token: Option<&str>,
+    tool_bridge: ToolBridgeMode,
+) -> Result<(Arc<AnyBackend>, BackendId), LauncherError> {
+    let loaded = config::load_config_with_default(config_path, default_config_path)?;
+    let resolved = config::merge_runtime_config(loaded, backend, pool.map(<[BackendId]>::to_vec))?;
+
+    let effective_vscode_lm_url = vscode_lm_url
+        .map(str::to_owned)
+        .or(resolved.vscode_lm.url)
+        .unwrap_or_else(|| DEFAULT_VSCODE_LM_URL.to_owned());
+    // Wave 3 attaches this token as an Authorization header and adds SUBRUN_VSCODE_LM_TOKEN env fallback.
+    let _effective_vscode_lm_token = vscode_lm_token
+        .map(str::to_owned)
+        .or(resolved.vscode_lm.token);
+
+    let primary_id = resolved.pool[0];
+    if resolved.pool.len() == 1 && resolved.aliases.is_empty() && resolved.quotas.is_empty() {
+        let single = AnyBackend::new(primary_id, effective_vscode_lm_url, tool_bridge)?;
+        return Ok((Arc::new(single), primary_id));
+    }
+
+    let mut members = Vec::with_capacity(resolved.pool.len());
+    for member_id in resolved.pool {
+        let inner = AnyBackend::new(member_id, effective_vscode_lm_url.clone(), tool_bridge)?;
+        members.push(PoolMember {
+            id: member_id,
+            backend: Arc::new(inner),
+        });
+    }
+
+    let pool_cfg = PoolConfig {
+        sticky_ttl: Duration::from_secs(resolved.sticky_ttl_secs),
+        default_cooldown: Duration::from_secs(resolved.default_cooldown_secs),
+        quotas: resolved.quotas,
+        aliases: resolved.aliases,
+    };
+    Ok((
+        Arc::new(AnyBackend::Pool(Box::new(PooledBackend::new(
+            members, pool_cfg,
+        )))),
+        primary_id,
+    ))
 }
 
 /// Computes environment variables injected into `subrun exec` child processes.
@@ -125,12 +187,17 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     let ca = Arc::new(CertificateAuthority::generate()?);
     let bundle = ca.write_bundle(temp_dir.path())?;
 
-    let backend = Arc::new(AnyBackend::new(
+    let default_cfg = config::default_config_path();
+    let (backend, primary_backend) = build_configured_backend(
         opts.backend,
-        opts.vscode_lm_url,
+        opts.pool.as_deref(),
+        opts.config_path.as_deref(),
+        default_cfg.as_deref(),
+        opts.vscode_lm_url.as_deref(),
+        None,
         opts.tool_bridge,
-    )?);
-    let router = build_router(backend, opts.backend);
+    )?;
+    let router = build_router(Arc::clone(&backend), primary_backend);
 
     let http_listener = TcpListener::bind("127.0.0.1:0").await?;
     let mitm_listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -162,7 +229,7 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     let mitm_task = tokio::spawn(serve_mitm(mitm_listener, ca, router, shutdown_rx));
 
     info!(
-        backend = %opts.backend,
+        backend = %primary_backend,
         tool_bridge = %opts.tool_bridge,
         http_port,
         mitm_port,
@@ -221,12 +288,17 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
     let ca = Arc::new(CertificateAuthority::generate()?);
     let bundle = ca.write_bundle(&ca_dir)?;
 
-    let backend = Arc::new(AnyBackend::new(
+    let default_cfg = config::default_config_path();
+    let (backend, primary_backend) = build_configured_backend(
         opts.backend,
-        opts.vscode_lm_url,
+        opts.pool.as_deref(),
+        opts.config_path.as_deref(),
+        default_cfg.as_deref(),
+        opts.vscode_lm_url.as_deref(),
+        None,
         opts.tool_bridge,
-    )?);
-    let router = build_router(backend, opts.backend);
+    )?;
+    let router = build_router(Arc::clone(&backend), primary_backend);
 
     let http_listener = TcpListener::bind(&opts.bind).await?;
     let mitm_listener = TcpListener::bind(&opts.mitm_bind).await?;
@@ -242,7 +314,8 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         .transpose()?;
 
     print_serve_instructions(
-        opts.backend,
+        &backend,
+        primary_backend,
         opts.tool_bridge,
         http_addr.port(),
         mitm_addr.port(),
@@ -299,7 +372,8 @@ fn spawn_http_server(
 }
 
 fn print_serve_instructions(
-    backend: BackendId,
+    backend: &AnyBackend,
+    primary_backend: BackendId,
     tool_bridge: ToolBridgeMode,
     http_port: u16,
     mitm_port: u16,
@@ -308,7 +382,14 @@ fn print_serve_instructions(
 ) {
     let ca_pem = bundle.ca_pem_path.display();
     let merged = bundle.merged_bundle_path.display();
-    eprintln!("subrun serve listening (backend={backend}, tool_bridge={tool_bridge})");
+    let backend_desc = match backend {
+        AnyBackend::Pool(pool) => {
+            let ids: Vec<&str> = pool.member_ids().into_iter().map(BackendId::as_str).collect();
+            format!("pool={}", ids.join(","))
+        }
+        _ => format!("backend={primary_backend}"),
+    };
+    eprintln!("subrun serve listening ({backend_desc}, tool_bridge={tool_bridge})");
     eprintln!("  HTTP facade : http://127.0.0.1:{http_port}");
     eprintln!("  MITM proxy  : http://127.0.0.1:{mitm_port}");
     if let Some(addr) = transparent_addr {
