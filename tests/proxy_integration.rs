@@ -1,12 +1,16 @@
 use std::collections::VecDeque;
+use std::io::Cursor as StdCursor;
 use std::sync::{Arc, Mutex};
 
 use reqwest::{Certificate, Client, Proxy};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
+use tokio_rustls::TlsConnector;
 
 use subrun::backend::Backend;
 use subrun::bridge::xml::{CLOSE_TAG, OPEN_TAG};
@@ -14,6 +18,7 @@ use subrun::domain::{BackendError, BackendId, CanonicalEvent, CanonicalRequest, 
 use subrun::proxy::ca::CertificateAuthority;
 use subrun::proxy::mitm::serve_mitm;
 use subrun::proxy::router::build_router;
+use subrun::proxy::transparent::{TransparentConfig, serve_transparent_with_config};
 
 #[derive(Clone, Default)]
 struct MockBackend {
@@ -975,6 +980,139 @@ async fn structured_json_strips_fences_and_handles_eof_pre_tool_and_mid_stream_e
         .unwrap();
     assert!(err_sse.contains("boom"));
     assert!(!err_sse.contains("partial"));
+
+    let _ = shutdown.send(true);
+}
+
+async fn start_transparent_proxy(
+    backend: Arc<ScriptedBackend>,
+    config: TransparentConfig,
+) -> (u16, Arc<ClientConfig>, watch::Sender<bool>) {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let ca = Arc::new(CertificateAuthority::generate().unwrap());
+    let mut roots = RootCertStore::empty();
+    let mut pem_reader = StdCursor::new(ca.ca_cert_pem().as_bytes());
+    let certs: Vec<_> = rustls_pemfile_certs(&mut pem_reader);
+    for cert in certs {
+        roots.add(cert).unwrap();
+    }
+
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let client_cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    let router = build_router(backend, BackendId::Claude);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(serve_transparent_with_config(
+        listener,
+        ca,
+        router,
+        shutdown_rx,
+        config,
+    ));
+
+    (port, Arc::new(client_cfg), shutdown_tx)
+}
+
+fn rustls_pemfile_certs(
+    reader: &mut StdCursor<&[u8]>,
+) -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    CertificateDer::pem_reader_iter(reader)
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+async fn send_raw_tls_post(
+    port: u16,
+    client_cfg: Arc<ClientConfig>,
+    sni_host: &str,
+    path: &str,
+    body: &str,
+) -> String {
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let connector = TlsConnector::from(client_cfg);
+    let server_name = ServerName::try_from(sni_host.to_owned()).unwrap();
+    let mut tls = connector.connect(server_name, tcp).await.unwrap();
+
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {sni_host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tls.write_all(request.as_bytes()).await.unwrap();
+    tls.flush().await.unwrap();
+
+    let mut raw = Vec::new();
+    tls.read_to_end(&mut raw).await.unwrap();
+    String::from_utf8(raw).unwrap()
+}
+
+#[tokio::test]
+async fn transparent_sni_intercepts_openai_tool_stream_and_anthropic_stream_without_connect() {
+    let backend = Arc::new(ScriptedBackend::default());
+    let (port, client_cfg, shutdown) =
+        start_transparent_proxy(Arc::clone(&backend), TransparentConfig::default()).await;
+
+    backend.push_turn(parallel_tool_turn());
+    let openai_body = json!({
+        "model": "gpt-4o",
+        "stream": true,
+        "tools": openai_tools_payload(),
+        "messages": [{ "role": "user", "content": "Weather and sum via transparent SNI?" }]
+    })
+    .to_string();
+    let openai_raw = send_raw_tls_post(
+        port,
+        Arc::clone(&client_cfg),
+        "api.openai.com",
+        "/v1/chat/completions",
+        &openai_body,
+    )
+    .await;
+    assert!(
+        openai_raw.starts_with("HTTP/1.1 200 OK"),
+        "unexpected OpenAI response: {openai_raw}"
+    );
+    let openai_sse = openai_raw.split("\r\n\r\n").nth(1).unwrap();
+    assert_no_xml_bridge_tags(openai_sse);
+    assert!(openai_sse.contains("\"tool_calls\""));
+    assert!(openai_sse.contains("\"finish_reason\":\"tool_calls\""));
+    assert!(openai_sse.contains("data: [DONE]"));
+
+    backend.push_turn(final_text_turn("Transparent Anthropic OK."));
+    let anthropic_body = json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 128,
+        "stream": true,
+        "messages": [{ "role": "user", "content": "Stream Anthropic via transparent SNI" }]
+    })
+    .to_string();
+    let anthropic_raw = send_raw_tls_post(
+        port,
+        client_cfg,
+        "api.anthropic.com",
+        "/v1/messages",
+        &anthropic_body,
+    )
+    .await;
+    assert!(
+        anthropic_raw.starts_with("HTTP/1.1 200 OK"),
+        "unexpected Anthropic response: {anthropic_raw}"
+    );
+    let anthropic_sse = anthropic_raw.split("\r\n\r\n").nth(1).unwrap();
+    assert!(anthropic_sse.contains("event: message_start"));
+    assert!(anthropic_sse.contains("event: content_block_delta"));
+    assert!(anthropic_sse.contains("Transparent Anthropic OK."));
+    assert!(anthropic_sse.contains("event: message_stop"));
 
     let _ = shutdown.send(true);
 }

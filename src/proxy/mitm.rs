@@ -5,7 +5,7 @@ use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::service::TowerToHyperService;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, copy_bidirectional};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
@@ -104,6 +104,30 @@ pub async fn serve_mitm(
     }
 }
 
+/// Terminates TLS with an ephemeral leaf certificate for `target_host` and serves HTTP via `router`.
+pub(crate) async fn serve_tls_with_router<S>(
+    stream: S,
+    ca: Arc<CertificateAuthority>,
+    target_host: TargetHost,
+    router: Router,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let server_config = ca
+        .server_config_for(target_host)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let tls_stream = TlsAcceptor::from(server_config).accept(stream).await?;
+    let service = TowerToHyperService::new(router);
+    if let Err(err) = AutoBuilder::new(TokioExecutor::new())
+        .serve_connection(TokioIo::new(tls_stream), service)
+        .await
+    {
+        debug!(host = %target_host, error = %err, "hyper MITM connection ended");
+    }
+    Ok(())
+}
+
 async fn handle_connection(
     stream: TcpStream,
     ca: Arc<CertificateAuthority>,
@@ -125,25 +149,13 @@ async fn handle_connection(
 
     if let Some(target_host) = TargetHost::parse(&target.host) {
         debug!(host = %target_host, port = target.port, "intercepting allowlisted AI host");
-        let server_config = ca
-            .server_config_for(target_host)
-            .map_err(|e| io::Error::other(e.to_string()))?;
-
         reader
             .get_mut()
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
         reader.get_mut().flush().await?;
 
-        let tls_stream = TlsAcceptor::from(server_config).accept(reader).await?;
-        let service = TowerToHyperService::new(router);
-        if let Err(err) = AutoBuilder::new(TokioExecutor::new())
-            .serve_connection(TokioIo::new(tls_stream), service)
-            .await
-        {
-            debug!(host = %target_host, error = %err, "hyper MITM connection ended");
-        }
-        return Ok(());
+        return serve_tls_with_router(reader, ca, target_host, router).await;
     }
 
     debug!(host = %target.host, port = target.port, "tunneling non-AI host untouched");
