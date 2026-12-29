@@ -40,7 +40,7 @@ Plans:
 
 Plans:
 - [x] 02-01: Pure-Rust TLS ClientHello SNI parser, transparent SNI server (`--transparent-bind`), and real-socket TLS/passthrough integration tests
-- [ ] 02-02: macOS Tier 3 runtime/Electron hooks (`src/hooks.rs`) and `subrun container` netns sidecar launcher (`src/container.rs`)
+- [x] 02-02: macOS Tier 3 runtime/Electron hooks (`src/hooks.rs`) and `subrun container` netns sidecar launcher (`src/container.rs`)
 - [ ] 02-03: Compiled static Go/Rust hostile fixtures, `scripts/smoke_phase2.sh`, and live OrbStack/Kali/ARTEX verification
 
 ### Phase 3: Multi-Subscription Pooling, Warm Sessions & VS Code Bridge
@@ -71,6 +71,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
-| 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 1/3 | In progress | - |
+| 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 2/3 | In progress | - |
 | 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/TBD | Not started | - |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |
