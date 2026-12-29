@@ -9,7 +9,10 @@ use subrun::domain::{
     Usage,
 };
 use subrun::protocol::ProtocolError;
-use subrun::launcher::{DEFAULT_VSCODE_LM_URL, ServeOptions, build_child_env};
+use subrun::hooks::{build_electron_args, spki_pin_sha256_base64, write_tier3_hooks};
+use subrun::launcher::{
+    DEFAULT_VSCODE_LM_URL, ExecOptions, ServeOptions, build_child_env, build_tier3_env,
+};
 use subrun::protocol::anthropic::{
     AnthropicStreamEncoder, encode_non_streaming_response as anthropic_non_streaming,
     parse_messages_request,
@@ -1053,4 +1056,111 @@ fn serve_options_and_cli_expose_optional_transparent_bind() {
         stdout.contains("--transparent-bind"),
         "missing --transparent-bind in serve --help: {stdout}"
     );
+}
+
+#[test]
+fn ca_bundle_writes_public_certs_only_with_world_readable_permissions() {
+    let td = tempfile::TempDir::new().expect("tempdir");
+    let ca_dir = td.path().join("ca");
+    let ca = subrun::proxy::ca::CertificateAuthority::generate().expect("generate CA");
+    let bundle = ca.write_bundle(&ca_dir).expect("write CA bundle");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&ca_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o755, "CA dir must be traversable by non-root container uids");
+        for path in [&bundle.ca_pem_path, &bundle.merged_bundle_path] {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o644, "{} must be world-readable", path.display());
+        }
+    }
+
+    for path in [&bundle.ca_pem_path, &bundle.merged_bundle_path] {
+        let contents = std::fs::read_to_string(path).expect("read public PEM");
+        assert!(contents.contains("BEGIN CERTIFICATE"));
+        assert!(
+            !contents.contains("PRIVATE KEY"),
+            "CA private key marker leaked to disk in {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn exec_options_tier3_wiring_and_cli_help_flags() {
+    let td = tempfile::TempDir::new().expect("tempdir");
+    let ca = subrun::proxy::ca::CertificateAuthority::generate().expect("generate CA");
+    let bundle = ca.write_bundle(td.path()).expect("write CA bundle");
+
+    let disabled = ExecOptions {
+        backend: subrun::domain::BackendId::Claude,
+        tool_bridge: subrun::domain::ToolBridgeMode::Auto,
+        vscode_lm_url: DEFAULT_VSCODE_LM_URL.to_owned(),
+        mitm_only: false,
+        tier3_hooks: false,
+        electron: false,
+        command: vec!["true".to_owned()],
+    };
+    assert!(!disabled.tier3_hooks);
+    assert!(!disabled.electron);
+
+    let enabled = ExecOptions {
+        tier3_hooks: true,
+        electron: true,
+        ..disabled
+    };
+    assert!(enabled.tier3_hooks);
+    assert!(enabled.electron);
+
+    let artifacts = write_tier3_hooks(td.path(), &bundle.merged_bundle_path).expect("write hooks");
+    let env = build_tier3_env(
+        Some("--max-old-space-size=128"),
+        Some("/opt/existing"),
+        &artifacts,
+    );
+    assert_eq!(env.len(), 2);
+    assert_eq!(env[0].0, "NODE_OPTIONS");
+    assert!(env[0].1.starts_with("--max-old-space-size=128 --require "));
+    assert_eq!(env[1].0, "PYTHONPATH");
+    assert_eq!(
+        env[1].1,
+        format!("{}:/opt/existing", artifacts.python_hook_dir.display())
+    );
+
+    let pin = spki_pin_sha256_base64(ca.ca_cert_der()).expect("SPKI pin");
+    let electron_flags = build_electron_args(8788, &pin, &[]);
+    assert_eq!(electron_flags.len(), 3);
+    assert!(electron_flags[2].ends_with(&pin));
+
+    let exec_help = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
+        .args(["exec", "--help"])
+        .output()
+        .expect("run subrun exec --help");
+    assert!(exec_help.status.success());
+    let exec_stdout = String::from_utf8(exec_help.stdout).unwrap();
+    for flag in ["--electron", "--no-tier3-hooks"] {
+        assert!(
+            exec_stdout.contains(flag),
+            "missing {flag} in exec --help: {exec_stdout}"
+        );
+    }
+
+    let container_help = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
+        .args(["container", "--help"])
+        .output()
+        .expect("run subrun container --help");
+    assert!(container_help.status.success());
+    let container_stdout = String::from_utf8(container_help.stdout).unwrap();
+    for flag in [
+        "--backend",
+        "--tool-bridge",
+        "--sidecar-image",
+        "--bind-host",
+    ] {
+        assert!(
+            container_stdout.contains(flag),
+            "missing {flag} in container --help: {container_stdout}"
+        );
+    }
 }

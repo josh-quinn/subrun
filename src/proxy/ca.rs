@@ -124,6 +124,11 @@ impl CertificateAuthority {
     /// Writes the public CA certificate and a merged system+ephemeral CA bundle into `dir`.
     pub fn write_bundle(&self, dir: &Path) -> Result<CaBundlePaths, CaError> {
         fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
+        }
         let ca_pem_path = dir.join("subrun-ca.pem");
         let merged_bundle_path = dir.join("subrun-ca-bundle.pem");
 

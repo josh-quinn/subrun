@@ -13,6 +13,7 @@ use tracing::{info, warn};
 
 use crate::backend::AnyBackend;
 use crate::domain::{BackendError, BackendId, ToolBridgeMode};
+use crate::hooks::{self, HookArtifacts, HookError};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
 use crate::proxy::mitm::serve_mitm;
 use crate::proxy::router::build_router;
@@ -29,6 +30,8 @@ pub enum LauncherError {
     Backend(#[from] BackendError),
     #[error("CA error: {0}")]
     Ca(#[from] CaError),
+    #[error("Tier 3 hook error: {0}")]
+    Hook(#[from] HookError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -39,6 +42,8 @@ pub struct ExecOptions {
     pub tool_bridge: ToolBridgeMode,
     pub vscode_lm_url: String,
     pub mitm_only: bool,
+    pub tier3_hooks: bool,
+    pub electron: bool,
     pub command: Vec<String>,
 }
 
@@ -92,6 +97,24 @@ pub fn build_child_env(
     env
 }
 
+/// Computes Tier 3 `NODE_OPTIONS` and `PYTHONPATH` overrides preserving any existing values.
+pub fn build_tier3_env(
+    existing_node_options: Option<&str>,
+    existing_pythonpath: Option<&str>,
+    artifacts: &HookArtifacts,
+) -> Vec<(String, String)> {
+    vec![
+        (
+            "NODE_OPTIONS".to_owned(),
+            hooks::merge_node_options(existing_node_options, &artifacts.node_hook_path),
+        ),
+        (
+            "PYTHONPATH".to_owned(),
+            hooks::merge_pythonpath(existing_pythonpath, &artifacts.python_hook_dir),
+        ),
+    ]
+}
+
 pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     let (program, args) = opts
         .command
@@ -114,6 +137,26 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     let http_port = http_listener.local_addr()?.port();
     let mitm_port = mitm_listener.local_addr()?.port();
 
+    let tier3_env = if opts.tier3_hooks {
+        let artifacts = hooks::write_tier3_hooks(temp_dir.path(), &bundle.merged_bundle_path)?;
+        let existing_node = std::env::var("NODE_OPTIONS").ok();
+        let existing_python = std::env::var("PYTHONPATH").ok();
+        build_tier3_env(
+            existing_node.as_deref(),
+            existing_python.as_deref(),
+            &artifacts,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let electron_args = if opts.electron {
+        let pin = hooks::spki_pin_sha256_base64(ca.ca_cert_der())?;
+        hooks::build_electron_args(mitm_port, &pin, args)
+    } else {
+        Vec::new()
+    };
+
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let http_task = spawn_http_server(http_listener, router.clone(), shutdown_rx.clone());
     let mitm_task = tokio::spawn(serve_mitm(mitm_listener, ca, router, shutdown_rx));
@@ -124,11 +167,14 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
         http_port,
         mitm_port,
         mitm_only = opts.mitm_only,
+        tier3_hooks = opts.tier3_hooks,
+        electron = opts.electron,
         "subrun exec proxy ready"
     );
 
     let mut cmd = Command::new(program);
     cmd.args(args)
+        .args(&electron_args)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -139,6 +185,9 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     }
 
     for (k, v) in build_child_env(http_port, mitm_port, &bundle, opts.mitm_only) {
+        cmd.env(k, v);
+    }
+    for (k, v) in tier3_env {
         cmd.env(k, v);
     }
 
