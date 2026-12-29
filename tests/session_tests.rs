@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use subrun::backend::Backend;
 use subrun::backend::acp::{AcpBackend, AcpConfig};
+use subrun::backend::claude_cli::{ClaudeCliBackend, build_claude_stream_json_args};
 use subrun::domain::{
     BackendError, BackendId, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole,
     OutputFormat, ToolBridgeMode, ToolChoice, ToolDefinition,
@@ -502,4 +503,263 @@ async fn acp_backend_clears_cached_sessions_when_child_dies_and_retries_pre_flus
     assert_eq!(prompts[2]["text"], "after-stale-error");
     assert_ne!(prompts[3]["sessionId"], prompts[2]["sessionId"]);
     assert!(prompts[3]["text"].as_str().unwrap().contains("System:\nYou are concise."));
+}
+
+fn fake_claude_script(log_path: &Path, pid_path: &Path, rate_limit_file: Option<&Path>) -> String {
+    let rate_limit = rate_limit_file
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+log_path = {log_path:?}
+pid_path = {pid_path:?}
+rate_limit_file = {rate_limit:?}
+argv = sys.argv[1:]
+
+with open(pid_path, "a", encoding="utf-8") as f:
+    f.write(f"{{os.getpid()}}\n")
+
+def log(entry):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+if "--input-format" not in argv:
+    log({{"mode": "per_request", "pid": os.getpid(), "argv": argv}})
+    emit({{
+        "type": "stream_event",
+        "event": {{
+            "type": "content_block_delta",
+            "delta": {{"type": "text_delta", "text": "fallback-ok"}}
+        }}
+    }})
+    emit({{"type": "result", "stop_reason": "end_turn", "usage": {{"input_tokens": 1, "output_tokens": 1}}}})
+    sys.exit(0)
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    frame = json.loads(line)
+    content = frame.get("message", {{}}).get("content", "")
+    log({{"mode": "stream_json", "pid": os.getpid(), "argv": argv, "content": content}})
+    if rate_limit_file and os.path.exists(rate_limit_file):
+        os.remove(rate_limit_file)
+        emit({{"type": "result", "is_error": True, "result": "429 rate limit exceeded"}})
+        sys.exit(1)
+    reply = f"claude:{{content}}"
+    emit({{
+        "type": "stream_event",
+        "event": {{
+            "type": "content_block_delta",
+            "delta": {{"type": "text_delta", "text": reply}}
+        }}
+    }})
+    emit({{"type": "result", "stop_reason": "end_turn", "usage": {{"input_tokens": 2, "output_tokens": 2}}}})
+"#,
+        log_path = log_path.to_string_lossy(),
+        pid_path = pid_path.to_string_lossy(),
+    )
+}
+
+#[test]
+fn build_claude_stream_json_args_emits_required_flags_and_optional_system_prompt() {
+    let args = build_claude_stream_json_args(&base_req(Vec::new()));
+    let expected = vec![
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--verbose",
+        "--setting-sources",
+        "",
+        "--no-session-persistence",
+        "--tools",
+        "",
+        "--disable-slash-commands",
+        "--permission-mode",
+        "dontAsk",
+        "--system-prompt",
+        "You are concise.",
+    ];
+    assert_eq!(args, expected);
+
+    let mut no_sys = base_req(Vec::new());
+    no_sys.system = Some("   ".to_owned());
+    assert!(!build_claude_stream_json_args(&no_sys).contains(&"--system-prompt".to_owned()));
+}
+
+#[tokio::test]
+async fn claude_cli_reuses_same_pid_across_extending_turns_and_respawns_on_mismatch() {
+    let dir = TempDir::new().expect("tempdir");
+    let log_path = dir.path().join("claude.log");
+    let pid_path = dir.path().join("claude.pids");
+    let script = write_executable_script(
+        &dir,
+        "fake-claude.py",
+        &fake_claude_script(&log_path, &pid_path, None),
+    );
+    let backend = ClaudeCliBackend::new(script).with_tool_bridge(ToolBridgeMode::Xml);
+
+    let turn1 = base_req(vec![CanonicalMessage::text(
+        CanonicalRole::User,
+        "Remember COBALT",
+    )]);
+    let reply1 = drain_events(backend.complete(turn1).await.expect("turn1"))
+        .await
+        .expect("turn1 ok");
+    assert_eq!(reply1, "claude:Remember COBALT");
+
+    let turn2 = base_req(vec![
+        CanonicalMessage::text(CanonicalRole::User, "Remember COBALT"),
+        CanonicalMessage::text(CanonicalRole::Assistant, &reply1),
+        CanonicalMessage::text(CanonicalRole::User, "What word?"),
+    ]);
+    let reply2 = drain_events(backend.complete(turn2).await.expect("turn2"))
+        .await
+        .expect("turn2 ok");
+    assert_eq!(reply2, "claude:What word?");
+
+    let turn3_edited = base_req(vec![
+        CanonicalMessage::text(CanonicalRole::User, "Remember AMBER"),
+        CanonicalMessage::text(CanonicalRole::Assistant, &reply1),
+        CanonicalMessage::text(CanonicalRole::User, "What word?"),
+    ]);
+    let reply3 = drain_events(backend.complete(turn3_edited).await.expect("turn3"))
+        .await
+        .expect("turn3 ok");
+    assert!(reply3.contains("Remember AMBER"));
+
+    let entries = read_json_lines(&log_path);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["mode"], "stream_json");
+    assert_eq!(entries[1]["mode"], "stream_json");
+    assert_eq!(entries[2]["mode"], "stream_json");
+    assert_eq!(entries[0]["pid"], entries[1]["pid"], "turn2 must reuse PID");
+    assert_eq!(entries[1]["content"], "What word?");
+    assert_ne!(
+        entries[2]["pid"], entries[0]["pid"],
+        "edited prefix must kill old PID and respawn"
+    );
+    assert!(entries[2]["content"].as_str().unwrap().contains("Remember AMBER"));
+}
+
+#[tokio::test]
+async fn claude_cli_respawns_after_kill_skips_retry_on_429_and_falls_back_for_schema_and_mcp() {
+    let dir = TempDir::new().expect("tempdir");
+    let log_path = dir.path().join("claude.log");
+    let pid_path = dir.path().join("claude.pids");
+    let rate_limit_path = dir.path().join("rate_limit_once");
+    let script = write_executable_script(
+        &dir,
+        "fake-claude.py",
+        &fake_claude_script(&log_path, &pid_path, Some(&rate_limit_path)),
+    );
+    let backend = ClaudeCliBackend::new(script).with_tool_bridge(ToolBridgeMode::Mcp);
+
+    let turn1 = base_req(vec![CanonicalMessage::text(CanonicalRole::User, "alpha")]);
+    let reply1 = drain_events(backend.complete(turn1).await.expect("turn1"))
+        .await
+        .expect("turn1 ok");
+
+    // Kill persistent child between turns.
+    let pid1 = fs::read_to_string(&pid_path)
+        .expect("pidfile exists")
+        .lines()
+        .next()
+        .expect("pid1")
+        .trim()
+        .to_owned();
+    let _ = std::process::Command::new("kill")
+        .args(["-9", &pid1])
+        .status()
+        .expect("kill pid1");
+    for _ in 0..50 {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid1])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let turn2 = base_req(vec![
+        CanonicalMessage::text(CanonicalRole::User, "alpha"),
+        CanonicalMessage::text(CanonicalRole::Assistant, &reply1),
+        CanonicalMessage::text(CanonicalRole::User, "beta"),
+    ]);
+    let reply2 = drain_events(backend.complete(turn2.clone()).await.expect("turn2"))
+        .await
+        .expect("turn2 respawns cleanly");
+    assert!(reply2.contains("alpha"));
+    assert!(reply2.contains("beta"));
+
+    // Arm 429 rate-limit error on reused warm child: must NOT spawn a second claude process.
+    fs::write(&rate_limit_path, "1").expect("arm rate limit");
+    let mut turn3_msgs = turn2.messages;
+    turn3_msgs.push(CanonicalMessage::text(CanonicalRole::Assistant, &reply2));
+    turn3_msgs.push(CanonicalMessage::text(CanonicalRole::User, "gamma"));
+    let turn3 = base_req(turn3_msgs);
+    let err = drain_events(backend.complete(turn3).await.expect("turn3"))
+        .await
+        .expect_err("rate-limit error must propagate");
+    assert!(err.to_string().contains("429"), "unexpected error: {err}");
+
+    let after_429 = read_json_lines(&log_path);
+    assert_eq!(after_429.len(), 3, "429 must not retry with a second spawn");
+    assert_ne!(after_429[0]["pid"], after_429[1]["pid"]);
+    assert_eq!(after_429[2]["pid"], after_429[1]["pid"]);
+    assert_eq!(after_429[2]["content"], "gamma");
+
+    // OutputFormat::JsonSchema falls back to per-request spawn with --json-schema.
+    let mut schema_req = base_req(vec![CanonicalMessage::text(CanonicalRole::User, "json")]);
+    schema_req.output_format = OutputFormat::JsonSchema {
+        name: "out".to_owned(),
+        schema: json!({"type": "object"}),
+        strict: true,
+    };
+    let schema_reply = drain_events(backend.complete(schema_req).await.expect("schema"))
+        .await
+        .expect("schema ok");
+    assert_eq!(schema_reply, "fallback-ok");
+
+    // MCP tool turns fall back to per-request spawn with --mcp-config.
+    let mut mcp_req = base_req(vec![CanonicalMessage::text(CanonicalRole::User, "tool")]);
+    mcp_req.tools.push(ToolDefinition {
+        name: "ping".to_owned(),
+        description: Some("Ping".to_owned()),
+        input_schema: json!({"type": "object"}),
+    });
+    let mcp_reply = drain_events(backend.complete(mcp_req).await.expect("mcp"))
+        .await
+        .expect("mcp ok");
+    assert_eq!(mcp_reply, "fallback-ok");
+
+    let all_entries = read_json_lines(&log_path);
+    assert_eq!(all_entries.len(), 5);
+    assert_eq!(all_entries[3]["mode"], "per_request");
+    assert!(
+        all_entries[3]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "--json-schema")
+    );
+    assert_eq!(all_entries[4]["mode"], "per_request");
+    assert!(
+        all_entries[4]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "--mcp-config")
+    );
 }

@@ -1,13 +1,17 @@
+use std::collections::VecDeque;
+use std::fmt;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
+use crate::backend::pool::classify_rate_limit;
 use crate::backend::{
     Backend, append_system_section, build_mcp_tool_choice_prompt, emit_tool_calls,
     render_prompt_with_system,
@@ -18,8 +22,10 @@ use crate::domain::{
     BackendError, BackendId, CanonicalEvent, CanonicalRequest, OutputFormat, StopReason,
     ToolBridgeMode, ToolDefinition, Usage,
 };
+use crate::session::{DEFAULT_SESSION_TTL, SessionCache, render_delta_prompt};
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
+const MAX_STDERR_LINES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttemptMode {
@@ -89,12 +95,255 @@ pub fn build_claude_args(
     args
 }
 
+/// Builds CLI arguments for persistent `claude -p --input-format stream-json` warm workers.
+pub fn build_claude_stream_json_args(req: &CanonicalRequest) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_owned(),
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "--include-partial-messages".to_owned(),
+        "--verbose".to_owned(),
+        "--setting-sources".to_owned(),
+        String::new(),
+        "--no-session-persistence".to_owned(),
+        "--tools".to_owned(),
+        String::new(),
+        "--disable-slash-commands".to_owned(),
+        "--permission-mode".to_owned(),
+        "dontAsk".to_owned(),
+    ];
+
+    if let Some(sys) = req.system.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.push("--system-prompt".to_owned());
+        args.push(sys.to_owned());
+    }
+
+    args
+}
+
+fn can_use_warm_stream_json(req: &CanonicalRequest, tool_bridge: ToolBridgeMode) -> bool {
+    if matches!(req.output_format, OutputFormat::JsonSchema { .. }) {
+        return false;
+    }
+    if !req.effective_tools().is_empty() && tool_bridge != ToolBridgeMode::Xml {
+        return false;
+    }
+    true
+}
+
+enum WarmTurnOutcome {
+    Completed { assistant_text: String },
+    Disconnected,
+}
+
+struct WarmClaudeSlot {
+    process: WarmClaudeProcess,
+    session_cache: SessionCache<()>,
+}
+
+struct WarmClaudeProcess {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl WarmClaudeProcess {
+    async fn spawn(program: &str, req: &CanonicalRequest) -> Result<Self, BackendError> {
+        let args = build_claude_stream_json_args(req);
+        let mut child = Command::new(program)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|source| BackendError::SpawnFailed {
+                backend: BackendId::Claude,
+                source,
+            })?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| BackendError::Protocol("claude stdin pipe unavailable".to_owned()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| BackendError::Protocol("claude stdout pipe unavailable".to_owned()))?;
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_LINES)));
+
+        if let Some(stderr) = child.stderr.take() {
+            let tail = Arc::clone(&stderr_tail);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    debug!(backend = "claude", stderr = %line, "warm claude stderr");
+                    if let Ok(mut guard) = tail.lock() {
+                        if guard.len() == MAX_STDERR_LINES {
+                            guard.pop_front();
+                        }
+                        guard.push_back(line);
+                    }
+                }
+            });
+        }
+
+        Ok(Self {
+            child,
+            stdin,
+            lines: BufReader::new(stdout).lines(),
+            stderr_tail,
+        })
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn stderr_summary(&self) -> String {
+        self.stderr_tail
+            .lock()
+            .map(|guard| guard.iter().cloned().collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default()
+    }
+
+    fn exited_error(&mut self) -> BackendError {
+        let status = self.child.try_wait().ok().flatten().and_then(|s| s.code());
+        BackendError::ProcessExited {
+            backend: BackendId::Claude,
+            status,
+            stderr: self.stderr_summary(),
+        }
+    }
+
+    async fn send_user_message(&mut self, content: &str) -> Result<(), BackendError> {
+        let frame = json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": content,
+            }
+        });
+        let mut line = serde_json::to_string(&frame)
+            .map_err(|e| BackendError::Protocol(format!("failed serializing claude frame: {e}")))?;
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).await?;
+        self.stdin.flush().await?;
+        Ok(())
+    }
+
+    async fn run_turn(
+        &mut self,
+        prompt: &str,
+        mut xml_parser: Option<&mut XmlToolCallParser>,
+        tx: &mpsc::Sender<Result<CanonicalEvent, BackendError>>,
+        emitted_output: &mut bool,
+    ) -> Result<WarmTurnOutcome, BackendError> {
+        self.send_user_message(prompt).await?;
+
+        let mut parser = ClaudeStreamParser::default();
+        let mut assistant_text = String::new();
+
+        loop {
+            let Some(line) = self.lines.next_line().await? else {
+                return Err(self.exited_error());
+            };
+
+            let events = parser.parse_line(&line)?;
+            for event in events {
+                match event {
+                    CanonicalEvent::TextDelta(text) => {
+                        if let Some(xp) = xml_parser.as_deref_mut() {
+                            for ev in xp.push(&text)? {
+                                if let CanonicalEvent::TextDelta(ref chunk) = ev {
+                                    assistant_text.push_str(chunk);
+                                }
+                                if matches!(
+                                    ev,
+                                    CanonicalEvent::TextDelta(_)
+                                        | CanonicalEvent::ToolCallStart { .. }
+                                ) {
+                                    *emitted_output = true;
+                                }
+                                if tx.send(Ok(ev)).await.is_err() {
+                                    return Ok(WarmTurnOutcome::Disconnected);
+                                }
+                            }
+                        } else {
+                            assistant_text.push_str(&text);
+                            *emitted_output = true;
+                            if tx.send(Ok(CanonicalEvent::TextDelta(text))).await.is_err() {
+                                return Ok(WarmTurnOutcome::Disconnected);
+                            }
+                        }
+                    }
+                    CanonicalEvent::Done { mut stop_reason } => {
+                        if let Some(xp) = xml_parser.as_deref_mut() {
+                            for ev in xp.finish()? {
+                                if let CanonicalEvent::TextDelta(ref chunk) = ev {
+                                    assistant_text.push_str(chunk);
+                                }
+                                if matches!(
+                                    ev,
+                                    CanonicalEvent::TextDelta(_)
+                                        | CanonicalEvent::ToolCallStart { .. }
+                                ) {
+                                    *emitted_output = true;
+                                }
+                                if tx.send(Ok(ev)).await.is_err() {
+                                    return Ok(WarmTurnOutcome::Disconnected);
+                                }
+                            }
+                            if xp.emitted_tool_calls() > 0 && stop_reason == StopReason::EndTurn {
+                                stop_reason = StopReason::ToolUse;
+                            }
+                        }
+                        if tx
+                            .send(Ok(CanonicalEvent::Done { stop_reason }))
+                            .await
+                            .is_err()
+                        {
+                            return Ok(WarmTurnOutcome::Disconnected);
+                        }
+                    }
+                    other => {
+                        if matches!(other, CanonicalEvent::ToolCallStart { .. }) {
+                            *emitted_output = true;
+                        }
+                        if tx.send(Ok(other)).await.is_err() {
+                            return Ok(WarmTurnOutcome::Disconnected);
+                        }
+                    }
+                }
+            }
+
+            if parser.saw_result() {
+                return Ok(WarmTurnOutcome::Completed { assistant_text });
+            }
+        }
+    }
+}
+
 /// Spawns the official `claude` CLI in subscription-authenticated streaming print mode.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ClaudeCliBackend {
     program: String,
     tool_bridge: ToolBridgeMode,
     capture_grace: Duration,
+    warm_slot: Arc<tokio::sync::Mutex<Option<WarmClaudeSlot>>>,
+}
+
+impl fmt::Debug for ClaudeCliBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClaudeCliBackend")
+            .field("program", &self.program)
+            .field("tool_bridge", &self.tool_bridge)
+            .field("capture_grace", &self.capture_grace)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ClaudeCliBackend {
@@ -103,6 +352,7 @@ impl Default for ClaudeCliBackend {
             program: "claude".to_owned(),
             tool_bridge: ToolBridgeMode::Auto,
             capture_grace: DEFAULT_MCP_CAPTURE_GRACE,
+            warm_slot: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 }
@@ -113,6 +363,7 @@ impl ClaudeCliBackend {
             program: program.into(),
             tool_bridge: ToolBridgeMode::Auto,
             capture_grace: DEFAULT_MCP_CAPTURE_GRACE,
+            warm_slot: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
@@ -135,14 +386,28 @@ impl Backend for ClaudeCliBackend {
         let program = self.program.clone();
         let tool_bridge = self.tool_bridge;
         let capture_grace = self.capture_grace;
+        let warm_slot = Arc::clone(&self.warm_slot);
         let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
 
         tokio::spawn(async move {
             let effective_tools: Vec<ToolDefinition> =
                 req.effective_tools().into_iter().cloned().collect();
-            let orig_output_format = req.output_format.clone();
             let mut emitted_output = false;
 
+            if can_use_warm_stream_json(&req, tool_bridge) {
+                run_claude_warm_turn(
+                    &program,
+                    &warm_slot,
+                    &req,
+                    &effective_tools,
+                    &tx,
+                    &mut emitted_output,
+                )
+                .await;
+                return;
+            }
+
+            let orig_output_format = req.output_format.clone();
             let modes: &[AttemptMode] = if effective_tools.is_empty() {
                 &[AttemptMode::Plain]
             } else {
@@ -269,6 +534,119 @@ impl Backend for ClaudeCliBackend {
         });
 
         Ok(rx)
+    }
+}
+
+async fn run_claude_warm_turn(
+    program: &str,
+    warm_slot: &tokio::sync::Mutex<Option<WarmClaudeSlot>>,
+    req: &CanonicalRequest,
+    effective_tools: &[ToolDefinition],
+    tx: &mpsc::Sender<Result<CanonicalEvent, BackendError>>,
+    emitted_output: &mut bool,
+) {
+    let mut guard = warm_slot.lock().await;
+
+    let mut effective_req = req.clone();
+    if matches!(req.output_format, OutputFormat::JsonObject)
+        && let Some(guide) = build_json_output_prompt(&req.output_format)
+    {
+        effective_req.system = Some(append_system_section(effective_req.system.as_deref(), &guide));
+    }
+    if !effective_tools.is_empty() {
+        let refs: Vec<&ToolDefinition> = effective_tools.iter().collect();
+        let xml_prompt = build_xml_tool_prompt(&refs, &effective_req.tool_choice);
+        if !xml_prompt.is_empty() {
+            effective_req.system = Some(append_system_section(
+                effective_req.system.as_deref(),
+                &xml_prompt,
+            ));
+        }
+    }
+
+    let slot_alive = guard
+        .as_mut()
+        .is_some_and(|slot| slot.process.is_alive());
+    if !slot_alive {
+        *guard = None;
+    }
+
+    // Prefix mismatch drops `slot`, killing the old child PID via `kill_on_drop(true)`.
+    if let Some(mut slot) = guard.take()
+        && let Some(matched) = slot.session_cache.take_match(req, Instant::now())
+    {
+        debug!(
+            backend = "claude",
+            delta_start = matched.delta_start,
+            "reusing warm claude stream-json worker"
+        );
+        let delta_prompt = render_delta_prompt(&req.messages[matched.delta_start..]);
+        let mut xml_parser = (!effective_tools.is_empty()).then(XmlToolCallParser::new);
+        let outcome = slot
+            .process
+            .run_turn(&delta_prompt, xml_parser.as_mut(), tx, emitted_output)
+            .await;
+
+        match outcome {
+            Ok(WarmTurnOutcome::Completed { assistant_text }) => {
+                let emitted_tool_calls =
+                    xml_parser.as_ref().is_some_and(|xp| xp.emitted_tool_calls() > 0);
+                if !emitted_tool_calls {
+                    slot.session_cache
+                        .insert(req, &assistant_text, (), Instant::now());
+                }
+                *guard = Some(slot);
+                return;
+            }
+            Ok(WarmTurnOutcome::Disconnected) => return,
+            Err(err) => {
+                // Drop the dead/errored warm child before checking retry eligibility.
+                drop(slot);
+                if *emitted_output
+                    || classify_rate_limit(&err, Duration::from_secs(60)).is_some()
+                {
+                    let _ = tx.send(Err(err)).await;
+                    return;
+                }
+                debug!(
+                    backend = "claude",
+                    error = %err,
+                    "warm claude worker failed pre-flush; retrying with fresh process"
+                );
+            }
+        }
+    }
+
+    let mut process = match WarmClaudeProcess::spawn(program, &effective_req).await {
+        Ok(proc) => proc,
+        Err(err) => {
+            let _ = tx.send(Err(err)).await;
+            return;
+        }
+    };
+
+    let full_prompt = render_prompt_with_system(&effective_req, false);
+    let mut xml_parser = (!effective_tools.is_empty()).then(XmlToolCallParser::new);
+    match process
+        .run_turn(&full_prompt, xml_parser.as_mut(), tx, emitted_output)
+        .await
+    {
+        Ok(WarmTurnOutcome::Completed { assistant_text }) => {
+            let mut session_cache = SessionCache::new(1, DEFAULT_SESSION_TTL);
+            let emitted_tool_calls =
+                xml_parser.as_ref().is_some_and(|xp| xp.emitted_tool_calls() > 0);
+            if !emitted_tool_calls {
+                session_cache.insert(req, &assistant_text, (), Instant::now());
+            }
+            *guard = Some(WarmClaudeSlot {
+                process,
+                session_cache,
+            });
+        }
+        Ok(WarmTurnOutcome::Disconnected) => {}
+        Err(err) => {
+            let _ = tx.send(Err(err)).await;
+        }
     }
 }
 
