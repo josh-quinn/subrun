@@ -27,3 +27,12 @@ Run unmodified API-key AI tools (Python, Node.js, Go, Rust, containers like ARTE
 - `copilot --acp --disable-builtin-mcps --no-custom-instructions`: JSON-RPC 2.0 `initialize` -> `session/new` -> `session/prompt`; emits `session/update` with `update.sessionUpdate == "agent_message_chunk"` and `update.content = {"type":"text","text":"..."}`; may emit warning `agent_message_chunk` notifications *before* `session/prompt` (must ignore until prompt is active).
 - `agy acp`: Identical ACP JSON-RPC 2.0 protocol (`session/update` -> `agent_message_chunk`).
 - `claude -p ... --setting-sources "" --no-session-persistence --output-format stream-json --include-partial-messages --verbose --tools "" --disable-slash-commands`: Keeps subscription auth (unlike `--bare`), skips user hooks, emits `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"..."}}}` and final `{"type":"result",...}`.
+
+## Accepted Implementation Deviations (reviewed & accepted by owner, 2026-12-29)
+- Dropped `rustls-pemfile` (`rcgen` yields DER directly and `reqwest::Certificate::from_pem` parses PEM directly).
+- Added explicit `rustls` (`ring` provider) to avoid `aws-lc-rs` CMake build dependencies on macOS/Linux.
+- Enabled X.509 Authority Key Identifier (AKI) on both CA and leaf certificates so Python 3.15 / OpenSSL strict verification accepts ephemeral leaf certs.
+- Injected `NO_PROXY=127.0.0.1,localhost` / `no_proxy=127.0.0.1,localhost` so Tier 1 loopback calls bypass `HTTPS_PROXY`, and explicitly stripped pre-existing `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` under `--mitm-only`.
+- Used `AnyBackend` + native RPIT `impl Future + Send` on `Backend::complete` (zero `async-trait` boxing).
+- Kept CA private key strictly in memory (only public PEMs written to disk).
+
