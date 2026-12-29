@@ -22,8 +22,8 @@ See: .planning/PROJECT.md (updated 2026-12-29)
 
 Phase: 4 of 4 (Qubes OS ProxyVM & Detonation VM Boundary)
 Plan: 0 of TBD in current phase
-Status: Ready for spec interview (`/gsd-spec-phase 4`)
-Last activity: 2026-12-29 — Closed Phase 3 (`03-01`..`03-03` complete; 87 Rust + 6 Node tests, live warm `COBALT` recall on `claude`/`copilot`/`agy` + failover + alias verified)
+Status: Spec & Context locked — launching `gsd-planner` for Phase 4
+Last activity: 2026-12-29 — Locked `04-SPEC.md` (ambiguity 0.11) & `04-CONTEXT.md` (D-01..D-04); launching Phase 4 planner
 
 Progress: [████████░░] 75%
 
