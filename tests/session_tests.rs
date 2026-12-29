@@ -1,14 +1,21 @@
+use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
+use subrun::backend::Backend;
+use subrun::backend::acp::{AcpBackend, AcpConfig};
 use subrun::domain::{
-    CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat, ToolChoice, ToolDefinition,
+    BackendError, BackendId, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole,
+    OutputFormat, ToolBridgeMode, ToolChoice, ToolDefinition,
 };
 use subrun::hash::{sha256, sha256_hex};
 use subrun::hooks::sha256 as hooks_sha256;
 use subrun::session::{
     SessionCache, compute_header_hash, compute_prefix_hashes, render_delta_prompt,
 };
+use tempfile::TempDir;
+use tokio::sync::mpsc;
 
 fn base_req(messages: Vec<CanonicalMessage>) -> CanonicalRequest {
     CanonicalRequest {
@@ -245,4 +252,254 @@ fn session_cache_enforces_lru_eviction_and_ttl_expiry() {
             .is_none()
     );
     assert!(cache.is_empty());
+}
+
+fn write_executable_script(dir: &TempDir, name: &str, contents: &str) -> String {
+    let path = dir.path().join(name);
+    fs::write(&path, contents).expect("write script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod script");
+    }
+    path.to_string_lossy().into_owned()
+}
+
+async fn drain_events(
+    mut rx: mpsc::Receiver<Result<CanonicalEvent, BackendError>>,
+) -> Result<String, BackendError> {
+    let mut text = String::new();
+    while let Some(item) = rx.recv().await {
+        if let CanonicalEvent::TextDelta(chunk) = item? {
+            text.push_str(&chunk);
+        }
+    }
+    Ok(text)
+}
+
+fn read_json_lines(path: &Path) -> Vec<Value> {
+    let raw = fs::read_to_string(path).unwrap_or_default();
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).expect("valid log JSON line"))
+        .collect()
+}
+
+fn fake_acp_script(log_path: &Path, pid_path: &Path, fail_once_file: Option<&Path>) -> String {
+    let fail_once = fail_once_file
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+log_path = {log_path:?}
+pid_path = {pid_path:?}
+fail_once_file = {fail_once:?}
+session_counter = 0
+
+with open(pid_path, "a", encoding="utf-8") as f:
+    f.write(f"{{os.getpid()}}\n")
+
+def log(entry):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        emit({{"jsonrpc": "2.0", "id": req_id, "result": {{"protocolVersion": 1}}}})
+    elif method == "session/new":
+        session_counter += 1
+        sid = f"s-{{os.getpid()}}-{{session_counter}}"
+        log({{"event": "session/new", "pid": os.getpid(), "sessionId": sid}})
+        emit({{"jsonrpc": "2.0", "id": req_id, "result": {{"sessionId": sid}}}})
+    elif method == "session/prompt":
+        params = msg.get("params", {{}})
+        sid = params.get("sessionId")
+        prompt_text = params.get("prompt", [{{}}])[0].get("text", "")
+        log({{"event": "session/prompt", "pid": os.getpid(), "sessionId": sid, "text": prompt_text}})
+        if fail_once_file and os.path.exists(fail_once_file):
+            os.remove(fail_once_file)
+            emit({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "stale session"}}}})
+            continue
+        reply = f"reply:{{prompt_text}}"
+        emit({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "update": {{
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {{"type": "text", "text": reply}}
+                }}
+            }}
+        }})
+        emit({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}})
+"#,
+        log_path = log_path.to_string_lossy(),
+        pid_path = pid_path.to_string_lossy(),
+    )
+}
+
+fn acp_test_backend(program: String, cwd: &Path) -> AcpBackend {
+    AcpBackend::new(AcpConfig {
+        backend: BackendId::Copilot,
+        program,
+        args: Vec::new(),
+        env: Vec::new(),
+        isolate_copilot_home: false,
+        cwd: cwd.to_path_buf(),
+        tool_bridge: ToolBridgeMode::Xml,
+        capture_grace: Duration::from_millis(50),
+    })
+}
+
+#[tokio::test]
+async fn acp_backend_reuses_warm_session_on_delta_and_resets_on_edited_prefix() {
+    let dir = TempDir::new().expect("tempdir");
+    let log_path = dir.path().join("acp.log");
+    let pid_path = dir.path().join("acp.pids");
+    let script = write_executable_script(
+        &dir,
+        "fake-acp.py",
+        &fake_acp_script(&log_path, &pid_path, None),
+    );
+    let backend = acp_test_backend(script, dir.path());
+
+    let turn1 = base_req(vec![CanonicalMessage::text(
+        CanonicalRole::User,
+        "Remember COBALT",
+    )]);
+    let reply1 = drain_events(backend.complete(turn1).await.expect("turn1 spawn"))
+        .await
+        .expect("turn1 ok");
+    assert_eq!(reply1, "reply:System:\nYou are concise.\n\nUser:\nRemember COBALT");
+
+    let turn2 = base_req(vec![
+        CanonicalMessage::text(CanonicalRole::User, "Remember COBALT"),
+        CanonicalMessage::text(CanonicalRole::Assistant, &reply1),
+        CanonicalMessage::text(CanonicalRole::User, "What word?"),
+    ]);
+    let reply2 = drain_events(backend.complete(turn2).await.expect("turn2 send"))
+        .await
+        .expect("turn2 ok");
+    assert_eq!(reply2, "reply:What word?");
+
+    let turn3_edited = base_req(vec![
+        CanonicalMessage::text(CanonicalRole::User, "Remember AMBER"),
+        CanonicalMessage::text(CanonicalRole::Assistant, &reply1),
+        CanonicalMessage::text(CanonicalRole::User, "What word?"),
+    ]);
+    let reply3 = drain_events(backend.complete(turn3_edited).await.expect("turn3 send"))
+        .await
+        .expect("turn3 ok");
+    assert!(reply3.contains("Remember AMBER"));
+
+    let entries = read_json_lines(&log_path);
+    let news: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["event"] == "session/new")
+        .collect();
+    let prompts: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["event"] == "session/prompt")
+        .collect();
+    assert_eq!(news.len(), 2, "turn2 must skip session/new, turn3 must allocate fresh session");
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[0]["sessionId"], news[0]["sessionId"]);
+    assert_eq!(prompts[1]["sessionId"], news[0]["sessionId"]);
+    assert_eq!(prompts[1]["text"], "What word?");
+    assert_eq!(prompts[2]["sessionId"], news[1]["sessionId"]);
+    assert_ne!(prompts[2]["sessionId"], prompts[0]["sessionId"]);
+    assert!(prompts[2]["text"].as_str().unwrap().contains("Remember AMBER"));
+}
+
+#[tokio::test]
+async fn acp_backend_clears_cached_sessions_when_child_dies_and_retries_pre_flush_error() {
+    let dir = TempDir::new().expect("tempdir");
+    let log_path = dir.path().join("acp.log");
+    let pid_path = dir.path().join("acp.pids");
+    let fail_once_path = dir.path().join("fail_once");
+    let script = write_executable_script(
+        &dir,
+        "fake-acp.py",
+        &fake_acp_script(&log_path, &pid_path, Some(&fail_once_path)),
+    );
+    let backend = acp_test_backend(script, dir.path());
+
+    // Turn 1 establishes warm session on PID 1.
+    let turn1 = base_req(vec![CanonicalMessage::text(CanonicalRole::User, "hello")]);
+    let reply1 = drain_events(backend.complete(turn1).await.expect("turn1"))
+        .await
+        .expect("turn1 ok");
+
+    // Kill PID 1 externally and wait until it exits before Turn 2.
+    let pid1 = fs::read_to_string(&pid_path)
+        .expect("pidfile exists")
+        .lines()
+        .next()
+        .expect("pid1 recorded")
+        .trim()
+        .to_owned();
+    let _ = std::process::Command::new("kill")
+        .args(["-9", &pid1])
+        .status()
+        .expect("kill pid1");
+    for _ in 0..50 {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid1])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let turn2 = base_req(vec![
+        CanonicalMessage::text(CanonicalRole::User, "hello"),
+        CanonicalMessage::text(CanonicalRole::Assistant, &reply1),
+        CanonicalMessage::text(CanonicalRole::User, "after-crash"),
+    ]);
+    let reply2 = drain_events(backend.complete(turn2.clone()).await.expect("turn2"))
+        .await
+        .expect("turn2 ok");
+    assert!(reply2.contains("System:\nYou are concise."));
+    assert!(reply2.contains("after-crash"));
+
+    // Arm a single pre-flush JSON-RPC error on the next reused warm session prompt.
+    fs::write(&fail_once_path, "1").expect("arm fail_once");
+    let mut turn3_msgs = turn2.messages;
+    turn3_msgs.push(CanonicalMessage::text(CanonicalRole::Assistant, &reply2));
+    turn3_msgs.push(CanonicalMessage::text(CanonicalRole::User, "after-stale-error"));
+    let turn3 = base_req(turn3_msgs);
+    let reply3 = drain_events(backend.complete(turn3).await.expect("turn3"))
+        .await
+        .expect("turn3 retries with fresh session and succeeds");
+    assert!(reply3.contains("System:\nYou are concise."));
+    assert!(reply3.contains("after-stale-error"));
+
+    let entries = read_json_lines(&log_path);
+    let prompts: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["event"] == "session/prompt")
+        .collect();
+    // 1 (turn1) + 1 (turn2 fresh after crash) + 1 (turn3 failed warm attempt) + 1 (turn3 fresh retry)
+    assert_eq!(prompts.len(), 4);
+    assert_ne!(prompts[0]["pid"], prompts[1]["pid"]);
+    assert_ne!(prompts[0]["sessionId"], prompts[1]["sessionId"]);
+    // Failed warm attempt reused turn2's sessionId, then retry allocated a brand-new sessionId.
+    assert_eq!(prompts[2]["sessionId"], prompts[1]["sessionId"]);
+    assert_eq!(prompts[2]["text"], "after-stale-error");
+    assert_ne!(prompts[3]["sessionId"], prompts[2]["sessionId"]);
+    assert!(prompts[3]["text"].as_str().unwrap().contains("System:\nYou are concise."));
 }

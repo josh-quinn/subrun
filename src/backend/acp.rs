@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -17,8 +17,11 @@ use crate::backend::{
 use crate::bridge::mcp::{DEFAULT_MCP_CAPTURE_GRACE, MCP_SERVER_NAME, McpBridge};
 use crate::bridge::xml::{XmlToolCallParser, build_json_output_prompt, build_xml_tool_prompt};
 use crate::domain::{
-    BackendError, BackendId, CanonicalEvent, CanonicalRequest, OutputFormat, StopReason,
-    ToolBridgeMode, ToolChoice, ToolDefinition, Usage,
+    BackendError, BackendId, CanonicalEvent, CanonicalRequest, StopReason, ToolBridgeMode,
+    ToolDefinition, Usage,
+};
+use crate::session::{
+    DEFAULT_SESSION_CACHE_CAPACITY, DEFAULT_SESSION_TTL, SessionCache, render_delta_prompt,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
@@ -348,11 +351,8 @@ fn extract_usage(result: &Value) -> Option<Usage> {
 }
 
 struct AcpCommand {
-    prompt: String,
-    effective_tools: Vec<ToolDefinition>,
-    tool_choice: ToolChoice,
+    req: CanonicalRequest,
     tool_bridge: ToolBridgeMode,
-    output_format: OutputFormat,
     tx: mpsc::Sender<Result<CanonicalEvent, BackendError>>,
 }
 
@@ -380,16 +380,11 @@ impl Backend for AcpBackend {
         &self,
         req: CanonicalRequest,
     ) -> Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError> {
-        let prompt = render_prompt(&req);
-        let effective_tools = req.effective_tools().into_iter().cloned().collect();
         let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
         self.cmd_tx
             .send(AcpCommand {
-                prompt,
-                effective_tools,
-                tool_choice: req.tool_choice,
+                req,
                 tool_bridge: self.tool_bridge,
-                output_format: req.output_format,
                 tx,
             })
             .await
@@ -585,6 +580,7 @@ impl AcpProcess {
             .await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_prompt(
         &mut self,
         backend: BackendId,
@@ -593,6 +589,7 @@ impl AcpProcess {
         mut bridge: PromptBridge<'_>,
         tx: &mpsc::Sender<Result<CanonicalEvent, BackendError>>,
         emitted_output: &mut bool,
+        mut captured_text: Option<&mut String>,
     ) -> Result<bool, BackendError> {
         let prompt_id = self.alloc_id();
         self.send_json(&json!({
@@ -657,6 +654,11 @@ impl AcpProcess {
                 AcpLineAction::TextDelta(text) => {
                     if let PromptBridge::Xml(xp) = &mut bridge {
                         for ev in xp.push(&text)? {
+                            if let CanonicalEvent::TextDelta(ref chunk) = ev
+                                && let Some(buf) = captured_text.as_deref_mut()
+                            {
+                                buf.push_str(chunk);
+                            }
                             if matches!(
                                 ev,
                                 CanonicalEvent::TextDelta(_)
@@ -669,6 +671,9 @@ impl AcpProcess {
                             }
                         }
                     } else {
+                        if let Some(buf) = captured_text.as_deref_mut() {
+                            buf.push_str(&text);
+                        }
                         *emitted_output = true;
                         if tx.send(Ok(CanonicalEvent::TextDelta(text))).await.is_err() {
                             return Ok(false);
@@ -690,6 +695,11 @@ impl AcpProcess {
                         }
                         PromptBridge::Xml(xp) => {
                             for ev in xp.finish()? {
+                                if let CanonicalEvent::TextDelta(ref chunk) = ev
+                                    && let Some(buf) = captured_text.as_deref_mut()
+                                {
+                                    buf.push_str(chunk);
+                                }
                                 if matches!(
                                     ev,
                                     CanonicalEvent::TextDelta(_)
@@ -731,14 +741,20 @@ impl AcpProcess {
     }
 }
 
+fn clear_worker(process: &mut Option<AcpProcess>, session_cache: &mut SessionCache<String>) {
+    *process = None;
+    session_cache.clear();
+}
+
 async fn actor_loop(config: AcpConfig, mut cmd_rx: mpsc::Receiver<AcpCommand>) {
     let mut process: Option<AcpProcess> = None;
+    let mut session_cache = SessionCache::new(DEFAULT_SESSION_CACHE_CAPACITY, DEFAULT_SESSION_TTL);
 
     while let Some(cmd) = cmd_rx.recv().await {
-        let result = handle_command(&config, &mut process, &cmd).await;
+        let result = handle_command(&config, &mut process, &mut session_cache, &cmd).await;
         if let Err(err) = result {
             warn!(backend = %config.backend, error = %err, "ACP request failed; resetting worker");
-            process = None;
+            clear_worker(&mut process, &mut session_cache);
             let _ = cmd.tx.send(Err(err)).await;
         }
     }
@@ -747,6 +763,7 @@ async fn actor_loop(config: AcpConfig, mut cmd_rx: mpsc::Receiver<AcpCommand>) {
 async fn ensure_session(
     config: &AcpConfig,
     process: &mut Option<AcpProcess>,
+    session_cache: &mut SessionCache<String>,
     mcp_server: Option<Value>,
     respawn_on_session_error: bool,
 ) -> Result<String, BackendError> {
@@ -755,7 +772,7 @@ async fn ensure_session(
         None => false,
     };
     if !reused {
-        *process = None;
+        clear_worker(process, session_cache);
     }
 
     if reused {
@@ -772,6 +789,7 @@ async fn ensure_session(
                     error = %err,
                     "session/new failed on warm worker; respawning"
                 );
+                clear_worker(process, session_cache);
                 *process = Some(AcpProcess::spawn(config).await?);
                 process
                     .as_mut()
@@ -782,6 +800,7 @@ async fn ensure_session(
             Err(err) => Err(err),
         }
     } else {
+        session_cache.clear();
         *process = Some(AcpProcess::spawn(config).await?);
         process
             .as_mut()
@@ -794,45 +813,67 @@ async fn ensure_session(
 async fn handle_command(
     config: &AcpConfig,
     process: &mut Option<AcpProcess>,
+    session_cache: &mut SessionCache<String>,
     cmd: &AcpCommand,
 ) -> Result<(), BackendError> {
-    let mut base_prompt = cmd.prompt.clone();
-    if let Some(json_prompt) = build_json_output_prompt(&cmd.output_format) {
+    let effective_tools: Vec<ToolDefinition> =
+        cmd.req.effective_tools().into_iter().cloned().collect();
+    let mut base_prompt = render_prompt(&cmd.req);
+    if let Some(json_prompt) = build_json_output_prompt(&cmd.req.output_format) {
         append_section(&mut base_prompt, &json_prompt);
     }
 
     let mut emitted_output = false;
 
-    if cmd.effective_tools.is_empty() {
-        let session_id = ensure_session(config, process, None, true).await?;
-        let keep_warm = process
-            .as_mut()
-            .expect("process alive")
-            .run_prompt(
-                config.backend,
-                &session_id,
-                &base_prompt,
-                PromptBridge::None,
-                &cmd.tx,
-                &mut emitted_output,
-            )
-            .await?;
-        if !keep_warm {
-            *process = None;
-        }
-        return Ok(());
+    if effective_tools.is_empty() {
+        return run_cached_acp_turn(
+            config,
+            process,
+            session_cache,
+            cmd,
+            &base_prompt,
+            false,
+            &mut emitted_output,
+        )
+        .await;
     }
 
     match cmd.tool_bridge {
         ToolBridgeMode::Mcp => {
-            run_mcp_turn(config, process, cmd, &base_prompt, &mut emitted_output).await
+            run_mcp_turn(
+                config,
+                process,
+                session_cache,
+                cmd,
+                &effective_tools,
+                &base_prompt,
+                &mut emitted_output,
+            )
+            .await
         }
         ToolBridgeMode::Xml => {
-            run_xml_turn(config, process, cmd, &base_prompt, &mut emitted_output).await
+            run_xml_turn(
+                config,
+                process,
+                session_cache,
+                cmd,
+                &effective_tools,
+                &base_prompt,
+                &mut emitted_output,
+            )
+            .await
         }
         ToolBridgeMode::Auto => {
-            if let Err(err) =
-                run_mcp_turn(config, process, cmd, &base_prompt, &mut emitted_output).await
+            if let Err(err) = run_mcp_turn(
+                config,
+                process,
+                session_cache,
+                cmd,
+                &effective_tools,
+                &base_prompt,
+                &mut emitted_output,
+            )
+            .await
             {
                 if emitted_output {
                     return Err(err);
@@ -842,13 +883,21 @@ async fn handle_command(
                     error = %err,
                     "ACP MCP turn failed pre-flush; falling back to XML mode"
                 );
-                // Reset worker so any half-finished MCP turn cannot leak frames into the XML fallback.
                 if let Some(proc) = process.as_mut()
                     && !proc.is_alive()
                 {
-                    *process = None;
+                    clear_worker(process, session_cache);
                 }
-                run_xml_turn(config, process, cmd, &base_prompt, &mut emitted_output).await
+                run_xml_turn(
+                    config,
+                    process,
+                    session_cache,
+                    cmd,
+                    &effective_tools,
+                    &base_prompt,
+                    &mut emitted_output,
+                )
+                .await
             } else {
                 Ok(())
             }
@@ -856,16 +905,128 @@ async fn handle_command(
     }
 }
 
+async fn run_cached_acp_turn(
+    config: &AcpConfig,
+    process: &mut Option<AcpProcess>,
+    session_cache: &mut SessionCache<String>,
+    cmd: &AcpCommand,
+    full_prompt: &str,
+    use_xml: bool,
+    emitted_output: &mut bool,
+) -> Result<(), BackendError> {
+    if !process.as_mut().is_some_and(AcpProcess::is_alive) {
+        clear_worker(process, session_cache);
+    }
+
+    let warm_match = if process.is_some() {
+        session_cache.take_match(&cmd.req, Instant::now())
+    } else {
+        None
+    };
+
+    if let Some(matched) = warm_match {
+        debug!(
+            backend = %config.backend,
+            session_id = %matched.value,
+            delta_start = matched.delta_start,
+            "reusing warm ACP session"
+        );
+        let delta_prompt = render_delta_prompt(&cmd.req.messages[matched.delta_start..]);
+        let mut assistant_text = String::new();
+        let mut xml_parser = use_xml.then(XmlToolCallParser::new);
+        let bridge = match xml_parser.as_mut() {
+            Some(xp) => PromptBridge::Xml(xp),
+            None => PromptBridge::None,
+        };
+        let run_res = process
+            .as_mut()
+            .expect("process alive")
+            .run_prompt(
+                config.backend,
+                &matched.value,
+                &delta_prompt,
+                bridge,
+                &cmd.tx,
+                emitted_output,
+                Some(&mut assistant_text),
+            )
+            .await;
+
+        match run_res {
+            Ok(true) => {
+                let emitted_tool_calls =
+                    xml_parser.as_ref().is_some_and(|xp| xp.emitted_tool_calls() > 0);
+                if !emitted_tool_calls {
+                    session_cache.insert(&cmd.req, &assistant_text, matched.value, Instant::now());
+                }
+                return Ok(());
+            }
+            Ok(false) => {
+                clear_worker(process, session_cache);
+                return Ok(());
+            }
+            Err(err) if !*emitted_output => {
+                debug!(
+                    backend = %config.backend,
+                    session_id = %matched.value,
+                    error = %err,
+                    "warm ACP session failed pre-flush; retrying with fresh session"
+                );
+                if matches!(err, BackendError::Io(_) | BackendError::ProcessExited { .. })
+                    || !process.as_mut().is_some_and(AcpProcess::is_alive)
+                {
+                    clear_worker(process, session_cache);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    let session_id = ensure_session(config, process, session_cache, None, true).await?;
+    let mut assistant_text = String::new();
+    let mut xml_parser = use_xml.then(XmlToolCallParser::new);
+    let bridge = match xml_parser.as_mut() {
+        Some(xp) => PromptBridge::Xml(xp),
+        None => PromptBridge::None,
+    };
+    let keep_warm = process
+        .as_mut()
+        .expect("process alive")
+        .run_prompt(
+            config.backend,
+            &session_id,
+            full_prompt,
+            bridge,
+            &cmd.tx,
+            emitted_output,
+            Some(&mut assistant_text),
+        )
+        .await?;
+
+    if keep_warm {
+        let emitted_tool_calls =
+            xml_parser.as_ref().is_some_and(|xp| xp.emitted_tool_calls() > 0);
+        if !emitted_tool_calls {
+            session_cache.insert(&cmd.req, &assistant_text, session_id, Instant::now());
+        }
+    } else {
+        clear_worker(process, session_cache);
+    }
+    Ok(())
+}
+
 async fn run_mcp_turn(
     config: &AcpConfig,
     process: &mut Option<AcpProcess>,
+    session_cache: &mut SessionCache<String>,
     cmd: &AcpCommand,
+    effective_tools: &[ToolDefinition],
     base_prompt: &str,
     emitted_output: &mut bool,
 ) -> Result<(), BackendError> {
-    let bridge = McpBridge::start(cmd.effective_tools.clone(), config.capture_grace).await?;
+    let bridge = McpBridge::start(effective_tools.to_vec(), config.capture_grace).await?;
     let mut prompt = base_prompt.to_owned();
-    if let Some(directive) = build_mcp_tool_choice_prompt(&cmd.tool_choice) {
+    if let Some(directive) = build_mcp_tool_choice_prompt(&cmd.req.tool_choice) {
         append_section(&mut prompt, &directive);
     }
 
@@ -873,6 +1034,7 @@ async fn run_mcp_turn(
     let session_id = ensure_session(
         config,
         process,
+        session_cache,
         Some(bridge.acp_mcp_server_entry()),
         respawn_on_err,
     )
@@ -888,18 +1050,22 @@ async fn run_mcp_turn(
             PromptBridge::Mcp(&bridge),
             &cmd.tx,
             emitted_output,
+            None,
         )
         .await;
 
     match run_res {
         Ok(keep_warm) => {
-            if !keep_warm && let Some(proc) = process.take() {
-                tokio::spawn(proc.shutdown_gracefully());
+            if !keep_warm {
+                session_cache.clear();
+                if let Some(proc) = process.take() {
+                    tokio::spawn(proc.shutdown_gracefully());
+                }
             }
             Ok(())
         }
         Err(err) => {
-            *process = None;
+            clear_worker(process, session_cache);
             Err(err)
         }
     }
@@ -908,33 +1074,25 @@ async fn run_mcp_turn(
 async fn run_xml_turn(
     config: &AcpConfig,
     process: &mut Option<AcpProcess>,
+    session_cache: &mut SessionCache<String>,
     cmd: &AcpCommand,
+    effective_tools: &[ToolDefinition],
     base_prompt: &str,
     emitted_output: &mut bool,
 ) -> Result<(), BackendError> {
     let mut prompt = base_prompt.to_owned();
-    let refs: Vec<&ToolDefinition> = cmd.effective_tools.iter().collect();
-    let xml_prompt = build_xml_tool_prompt(&refs, &cmd.tool_choice);
+    let refs: Vec<&ToolDefinition> = effective_tools.iter().collect();
+    let xml_prompt = build_xml_tool_prompt(&refs, &cmd.req.tool_choice);
     append_section(&mut prompt, &xml_prompt);
 
-    let session_id = ensure_session(config, process, None, true).await?;
-    let mut xml_parser = XmlToolCallParser::new();
-
-    let keep_warm = process
-        .as_mut()
-        .expect("process alive")
-        .run_prompt(
-            config.backend,
-            &session_id,
-            &prompt,
-            PromptBridge::Xml(&mut xml_parser),
-            &cmd.tx,
-            emitted_output,
-        )
-        .await?;
-
-    if !keep_warm {
-        *process = None;
-    }
-    Ok(())
+    run_cached_acp_turn(
+        config,
+        process,
+        session_cache,
+        cmd,
+        &prompt,
+        true,
+        emitted_output,
+    )
+    .await
 }
