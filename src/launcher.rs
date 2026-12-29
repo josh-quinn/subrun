@@ -17,9 +17,10 @@ use crate::config::{self, ConfigError};
 use crate::domain::{BackendError, BackendId, ToolBridgeMode};
 use crate::hooks::{self, HookArtifacts, HookError};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
-use crate::proxy::mitm::serve_mitm;
-use crate::proxy::router::build_router;
-use crate::proxy::transparent::serve_transparent;
+use crate::proxy::diagnostics::TlsDiagnostics;
+use crate::proxy::mitm::serve_mitm_with_diagnostics;
+use crate::proxy::router::build_router_with_diagnostics;
+use crate::proxy::transparent::serve_transparent_with_diagnostics;
 
 pub const DEFAULT_VSCODE_LM_URL: &str = "http://127.0.0.1:4000/v1/chat/completions";
 pub const DUMMY_API_KEY: &str = "sk-subrun-local";
@@ -227,7 +228,9 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
         opts.vscode_lm_token.as_deref(),
         opts.tool_bridge,
     )?;
-    let router = build_router(Arc::clone(&backend), primary_backend);
+    let diagnostics = Arc::new(TlsDiagnostics::default());
+    let router =
+        build_router_with_diagnostics(Arc::clone(&backend), primary_backend, Some(Arc::clone(&diagnostics)));
 
     let http_listener = TcpListener::bind("127.0.0.1:0").await?;
     let mitm_listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -256,7 +259,13 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let http_task = spawn_http_server(http_listener, router.clone(), shutdown_rx.clone());
-    let mitm_task = tokio::spawn(serve_mitm(mitm_listener, ca, router, shutdown_rx));
+    let mitm_task = tokio::spawn(serve_mitm_with_diagnostics(
+        mitm_listener,
+        ca,
+        router,
+        shutdown_rx,
+        diagnostics,
+    ));
 
     info!(
         backend = %primary_backend,
@@ -328,7 +337,9 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         opts.vscode_lm_token.as_deref(),
         opts.tool_bridge,
     )?;
-    let router = build_router(Arc::clone(&backend), primary_backend);
+    let diagnostics = Arc::new(TlsDiagnostics::default());
+    let router =
+        build_router_with_diagnostics(Arc::clone(&backend), primary_backend, Some(Arc::clone(&diagnostics)));
 
     let http_listener = TcpListener::bind(&opts.bind).await?;
     let mitm_listener = TcpListener::bind(&opts.mitm_bind).await?;
@@ -356,14 +367,21 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let http_task = spawn_http_server(http_listener, router.clone(), shutdown_rx.clone());
     let transparent_task = transparent_listener.map(|tl| {
-        tokio::spawn(serve_transparent(
+        tokio::spawn(serve_transparent_with_diagnostics(
             tl,
             Arc::clone(&ca),
             router.clone(),
             shutdown_rx.clone(),
+            Arc::clone(&diagnostics),
         ))
     });
-    let mitm_task = tokio::spawn(serve_mitm(mitm_listener, ca, router, shutdown_rx));
+    let mitm_task = tokio::spawn(serve_mitm_with_diagnostics(
+        mitm_listener,
+        ca,
+        router,
+        shutdown_rx,
+        diagnostics,
+    ));
 
     if let Err(err) = tokio::signal::ctrl_c().await {
         warn!(error = %err, "failed waiting for ctrl-c");

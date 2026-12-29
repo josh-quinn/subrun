@@ -14,6 +14,7 @@ use tracing::debug;
 
 use crate::domain::TargetHost;
 use crate::proxy::ca::CertificateAuthority;
+use crate::proxy::diagnostics::TlsDiagnostics;
 use crate::proxy::mitm::serve_tls_with_router;
 use crate::proxy::sni::{MAX_CLIENT_HELLO_WIRE_BYTES, SniParseResult, parse_client_hello_sni};
 
@@ -134,6 +135,25 @@ pub async fn serve_transparent(
     serve_transparent_with_config(listener, ca, router, shutdown, TransparentConfig::default()).await
 }
 
+/// Serves direct port-443-style TLS connections with default config and shared TLS diagnostics.
+pub async fn serve_transparent_with_diagnostics(
+    listener: TcpListener,
+    ca: Arc<CertificateAuthority>,
+    router: Router,
+    shutdown: watch::Receiver<bool>,
+    diagnostics: Arc<TlsDiagnostics>,
+) -> io::Result<()> {
+    serve_transparent_with_config_and_diagnostics(
+        listener,
+        ca,
+        router,
+        shutdown,
+        TransparentConfig::default(),
+        diagnostics,
+    )
+    .await
+}
+
 /// Serves direct port-443-style TLS connections using explicit `config` until `shutdown` resolves.
 ///
 /// Allowlisted AI SNI domains terminate TLS with ephemeral leaf certs and route to `router`.
@@ -142,8 +162,28 @@ pub async fn serve_transparent_with_config(
     listener: TcpListener,
     ca: Arc<CertificateAuthority>,
     router: Router,
+    shutdown: watch::Receiver<bool>,
+    config: TransparentConfig,
+) -> io::Result<()> {
+    serve_transparent_with_config_and_diagnostics(
+        listener,
+        ca,
+        router,
+        shutdown,
+        config,
+        Arc::new(TlsDiagnostics::default()),
+    )
+    .await
+}
+
+/// Serves direct port-443-style TLS connections with explicit `config` and shared TLS diagnostics.
+pub async fn serve_transparent_with_config_and_diagnostics(
+    listener: TcpListener,
+    ca: Arc<CertificateAuthority>,
+    router: Router,
     mut shutdown: watch::Receiver<bool>,
     config: TransparentConfig,
+    diagnostics: Arc<TlsDiagnostics>,
 ) -> io::Result<()> {
     let local_addr = listener.local_addr()?;
     loop {
@@ -158,8 +198,19 @@ pub async fn serve_transparent_with_config(
                 let ca = Arc::clone(&ca);
                 let router = router.clone();
                 let config = config.clone();
+                let diagnostics = Arc::clone(&diagnostics);
                 tokio::spawn(async move {
-                    if let Err(err) = handle_transparent_connection(stream, peer, local_addr, ca, router, config).await {
+                    if let Err(err) = handle_transparent_connection(
+                        stream,
+                        peer,
+                        local_addr,
+                        ca,
+                        router,
+                        config,
+                        Some(diagnostics),
+                    )
+                    .await
+                    {
                         debug!(peer = %peer, error = %err, "transparent SNI connection closed with error");
                     }
                 });
@@ -175,6 +226,7 @@ async fn handle_transparent_connection(
     ca: Arc<CertificateAuthority>,
     router: Router,
     config: TransparentConfig,
+    diagnostics: Option<Arc<TlsDiagnostics>>,
 ) -> io::Result<()> {
     let deadline = Instant::now() + config.read_timeout;
     let mut buf = Vec::with_capacity(2048);
@@ -220,7 +272,7 @@ async fn handle_transparent_connection(
     if let Some(target_host) = TargetHost::parse(&sni) {
         debug!(peer = %peer, host = %target_host, "transparently intercepting allowlisted AI host");
         let prefixed = PrefixedStream::new(buf, stream);
-        return serve_tls_with_router(prefixed, ca, target_host, router, None).await;
+        return serve_tls_with_router(prefixed, ca, target_host, router, diagnostics).await;
     }
 
     debug!(peer = %peer, host = %sni, "tunneling non-AI transparent SNI host untouched");

@@ -15,9 +15,10 @@ use crate::config;
 use crate::domain::{BackendError, BackendId, ToolBridgeMode};
 use crate::launcher::{DUMMY_API_KEY, LauncherError, build_configured_backend};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
-use crate::proxy::mitm::serve_mitm;
-use crate::proxy::router::build_router;
-use crate::proxy::transparent::serve_transparent;
+use crate::proxy::diagnostics::TlsDiagnostics;
+use crate::proxy::mitm::serve_mitm_with_diagnostics;
+use crate::proxy::router::build_router_with_diagnostics;
+use crate::proxy::transparent::serve_transparent_with_diagnostics;
 
 pub const DEFAULT_SIDECAR_IMAGE: &str = "nicolaka/netshoot:v0.14";
 pub const SIDECAR_READY_MARKER: &str = "SUBRUN_SIDECAR_READY";
@@ -389,7 +390,8 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
         opts.vscode_lm_token.as_deref(),
         opts.tool_bridge,
     )?;
-    let router = build_router(backend, primary_backend);
+    let diagnostics = Arc::new(TlsDiagnostics::default());
+    let router = build_router_with_diagnostics(backend, primary_backend, Some(Arc::clone(&diagnostics)));
 
     let bind_host = opts.bind_host.as_str();
     let http_listener = TcpListener::bind((bind_host, 0)).await?;
@@ -414,13 +416,20 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
             warn!(error = %err, "container HTTP facade exited with error");
         }
     });
-    let transparent_task = tokio::spawn(serve_transparent(
+    let transparent_task = tokio::spawn(serve_transparent_with_diagnostics(
         transparent_listener,
         Arc::clone(&ca),
         router.clone(),
         shutdown_rx.clone(),
+        Arc::clone(&diagnostics),
     ));
-    let mitm_task = tokio::spawn(serve_mitm(mitm_listener, ca, router, shutdown_rx));
+    let mitm_task = tokio::spawn(serve_mitm_with_diagnostics(
+        mitm_listener,
+        ca,
+        router,
+        shutdown_rx,
+        diagnostics,
+    ));
 
     let sidecar_name = generate_sidecar_name();
     let generated_target_name = generate_target_name();
