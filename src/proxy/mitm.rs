@@ -1,4 +1,5 @@
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
@@ -6,7 +7,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, copy_bidirectional};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, lookup_host};
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
@@ -14,6 +15,18 @@ use tracing::{debug, warn};
 use crate::domain::TargetHost;
 use crate::proxy::ca::CertificateAuthority;
 use crate::proxy::diagnostics::TlsDiagnostics;
+use crate::proxy::transparent::{is_blocked_passthrough_ip, is_self_listener_target};
+
+/// Configuration for the selective HTTPS `CONNECT` proxy.
+#[derive(Debug, Clone, Default)]
+pub struct MitmConfig {
+    /// Allows non-AI `CONNECT` passthrough to loopback/private/link-local IPs.
+    ///
+    /// Defaults to `false` so untrusted workloads cannot abuse `CONNECT` for SSRF
+    /// against host loopback, container-host gateways, or private LAN services.
+    /// Only enable in local offline integration tests.
+    pub allow_private_passthrough: bool,
+}
 
 const MAX_CONNECT_HEAD_BYTES: usize = 16 * 1024;
 const DEFAULT_HTTPS_PORT: u16 = 443;
@@ -99,9 +112,30 @@ pub async fn serve_mitm_with_diagnostics(
     listener: TcpListener,
     ca: Arc<CertificateAuthority>,
     router: Router,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
     diagnostics: Arc<TlsDiagnostics>,
 ) -> io::Result<()> {
+    serve_mitm_with_config(
+        listener,
+        ca,
+        router,
+        shutdown,
+        diagnostics,
+        MitmConfig::default(),
+    )
+    .await
+}
+
+/// Serves the selective HTTPS `CONNECT` proxy with custom `MitmConfig` and TLS diagnostics.
+pub async fn serve_mitm_with_config(
+    listener: TcpListener,
+    ca: Arc<CertificateAuthority>,
+    router: Router,
+    mut shutdown: watch::Receiver<bool>,
+    diagnostics: Arc<TlsDiagnostics>,
+    config: MitmConfig,
+) -> io::Result<()> {
+    let local_addr = listener.local_addr().ok();
     loop {
         tokio::select! {
             changed = shutdown.changed() => {
@@ -114,8 +148,17 @@ pub async fn serve_mitm_with_diagnostics(
                 let ca = Arc::clone(&ca);
                 let router = router.clone();
                 let diagnostics = Arc::clone(&diagnostics);
+                let config = config.clone();
                 tokio::spawn(async move {
-                    if let Err(err) = handle_mitm_stream(stream, ca, router, Some(diagnostics)).await
+                    if let Err(err) = handle_mitm_stream(
+                        stream,
+                        local_addr,
+                        ca,
+                        router,
+                        config,
+                        Some(diagnostics),
+                    )
+                    .await
                     {
                         debug!(peer = %peer, error = %err, "MITM connection closed with error");
                     }
@@ -173,8 +216,10 @@ where
 /// Handles one HTTP `CONNECT` proxy session over any bidirectional async stream.
 pub(crate) async fn handle_mitm_stream<S>(
     stream: S,
+    local_addr: Option<SocketAddr>,
     ca: Arc<CertificateAuthority>,
     router: Router,
+    config: MitmConfig,
     diagnostics: Option<Arc<TlsDiagnostics>>,
 ) -> io::Result<()>
 where
@@ -205,11 +250,39 @@ where
         return serve_tls_with_router(reader, ca, target_host, router, diagnostics).await;
     }
 
-    debug!(host = %target.host, port = target.port, "tunneling non-AI host untouched");
-    let mut upstream = match TcpStream::connect((target.host.as_str(), target.port)).await {
+    let target_addr = match resolve_connect_target(&target.host, target.port, local_addr, &config)
+        .await
+    {
+        Ok(addr) => addr,
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            warn!(
+                host = %target.host,
+                port = target.port,
+                "blocked non-AI CONNECT passthrough by SSRF/loop guard"
+            );
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+            reader.get_mut().flush().await?;
+            return Ok(());
+        }
+        Err(err) => {
+            warn!(host = %target.host, port = target.port, error = %err, "tunnel upstream resolve failed");
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+            reader.get_mut().flush().await?;
+            return Ok(());
+        }
+    };
+
+    debug!(host = %target.host, addr = %target_addr, "tunneling non-AI host untouched");
+    let mut upstream = match TcpStream::connect(target_addr).await {
         Ok(upstream) => upstream,
         Err(err) => {
-            warn!(host = %target.host, port = target.port, error = %err, "tunnel upstream connect failed");
+            warn!(host = %target.host, addr = %target_addr, error = %err, "tunnel upstream connect failed");
             reader
                 .get_mut()
                 .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
@@ -227,6 +300,41 @@ where
 
     let _ = copy_bidirectional(&mut reader, &mut upstream).await?;
     Ok(())
+}
+
+async fn resolve_connect_target(
+    host: &str,
+    port: u16,
+    local_addr: Option<SocketAddr>,
+    config: &MitmConfig,
+) -> io::Result<SocketAddr> {
+    let candidates: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        lookup_host((host, port)).await?.collect()
+    };
+
+    if candidates.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no upstream addresses resolved for CONNECT host",
+        ));
+    }
+
+    for addr in candidates {
+        if !config.allow_private_passthrough && is_blocked_passthrough_ip(addr.ip()) {
+            continue;
+        }
+        if local_addr.is_some_and(|la| is_self_listener_target(addr, la)) {
+            continue;
+        }
+        return Ok(addr);
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "CONNECT destination blocked by SSRF/loop guard",
+    ))
 }
 
 async fn read_connect_head<S: AsyncRead + Unpin>(

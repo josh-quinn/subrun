@@ -23,7 +23,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::proxy::ca::CertificateAuthority;
 use crate::proxy::diagnostics::TlsDiagnostics;
-use crate::proxy::mitm::{handle_mitm_stream, serve_http_stream};
+use crate::proxy::mitm::{MitmConfig, handle_mitm_stream, serve_http_stream};
 use crate::proxy::transparent::{TransparentConfig, handle_transparent_stream};
 
 /// Default permissions applied to `--unix-bind` sockets (owner read/write only).
@@ -273,7 +273,15 @@ pub async fn serve_unix_listener(
                 tokio::spawn(async move {
                     let res = match target {
                         UnixTarget::Mitm => {
-                            handle_mitm_stream(stream, ca, router, diagnostics).await
+                            handle_mitm_stream(
+                                stream,
+                                None,
+                                ca,
+                                router,
+                                MitmConfig::default(),
+                                diagnostics,
+                            )
+                            .await
                         }
                         UnixTarget::Http => serve_http_stream(stream, router).await,
                         UnixTarget::Transparent => {

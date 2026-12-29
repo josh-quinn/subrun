@@ -23,7 +23,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run a target command behind the ephemeral Tier 1 + Tier 2 proxy.
+    /// Run a target command behind the ephemeral Tier 1-3 proxy (base URLs, TLS MITM, hooks).
     Exec {
         #[arg(long, value_enum, conflicts_with = "pool")]
         backend: Option<BackendId>,

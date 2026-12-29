@@ -631,7 +631,7 @@ fn sticky_key_for_request(req: &CanonicalRequest) -> Option<[u8; 32]> {
     buf.push(b'\0');
     buf.extend_from_slice(&(first.content.len() as u64).to_be_bytes());
     buf.extend_from_slice(first.content.as_bytes());
-    Some(crate::hooks::sha256(&buf))
+    Some(crate::hash::sha256(&buf))
 }
 
 fn ceil_duration_secs(dur: Duration) -> u64 {

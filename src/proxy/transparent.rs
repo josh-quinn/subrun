@@ -346,7 +346,7 @@ async fn resolve_passthrough_target(
     ))
 }
 
-fn is_self_listener_target(addr: SocketAddr, local_addr: SocketAddr) -> bool {
+pub(crate) fn is_self_listener_target(addr: SocketAddr, local_addr: SocketAddr) -> bool {
     addr.port() == local_addr.port()
         && (addr.ip().is_loopback() || addr.ip().is_unspecified() || addr.ip() == local_addr.ip())
 }

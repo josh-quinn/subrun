@@ -18,7 +18,8 @@ use subrun::backend::Backend;
 use subrun::bridge::xml::{CLOSE_TAG, OPEN_TAG};
 use subrun::domain::{BackendError, BackendId, CanonicalEvent, CanonicalRequest, StopReason, Usage};
 use subrun::proxy::ca::CertificateAuthority;
-use subrun::proxy::mitm::serve_mitm;
+use subrun::proxy::diagnostics::TlsDiagnostics;
+use subrun::proxy::mitm::{MitmConfig, serve_mitm, serve_mitm_with_config};
 use subrun::proxy::router::build_router;
 use subrun::proxy::transparent::{TransparentConfig, serve_transparent_with_config};
 
@@ -266,7 +267,21 @@ async fn tier2_non_ai_host_tunnels_untouched_without_mitm() {
     });
 
     let backend = Arc::new(MockBackend::default());
-    let (_http_port, mitm_port, _td, _ca, shutdown) = start_proxy(backend).await;
+    let ca = Arc::new(CertificateAuthority::generate().unwrap());
+    let router = build_router(backend, BackendId::Claude);
+    let mitm_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mitm_port = mitm_listener.local_addr().unwrap().port();
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    tokio::spawn(serve_mitm_with_config(
+        mitm_listener,
+        ca,
+        router,
+        shutdown_rx,
+        Arc::new(TlsDiagnostics::default()),
+        MitmConfig {
+            allow_private_passthrough: true,
+        },
+    ));
 
     let mut proxy_conn = tokio::net::TcpStream::connect(("127.0.0.1", mitm_port))
         .await
@@ -284,6 +299,40 @@ async fn tier2_non_ai_host_tunnels_untouched_without_mitm() {
     let mut echoed = vec![0u8; payload.len()];
     proxy_conn.read_exact(&mut echoed).await.unwrap();
     assert_eq!(&echoed, payload);
+
+    let _ = shutdown.send(true);
+}
+
+#[tokio::test]
+async fn tier2_connect_rejects_loopback_and_private_ssrf_by_default() {
+    let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    let backend = Arc::new(MockBackend::default());
+    let (_http_port, mitm_port, _td, _ca, shutdown) = start_proxy(backend).await;
+
+    let blocked_authorities = [
+        format!("127.0.0.1:{echo_port}"),
+        "[::1]:443".to_owned(),
+        "169.254.169.254:80".to_owned(),
+        "0.250.250.254:443".to_owned(),
+        "10.0.0.1:443".to_owned(),
+    ];
+
+    for authority in blocked_authorities {
+        let mut proxy_conn = tokio::net::TcpStream::connect(("127.0.0.1", mitm_port))
+            .await
+            .unwrap();
+        let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+        proxy_conn.write_all(req.as_bytes()).await.unwrap();
+
+        let mut hdr = [0u8; 128];
+        let n = proxy_conn.read(&mut hdr).await.unwrap();
+        let resp = String::from_utf8_lossy(&hdr[..n]);
+        assert!(
+            resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 Forbidden for {authority}, got: {resp}"
+        );
+    }
 
     let _ = shutdown.send(true);
 }

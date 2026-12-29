@@ -17,7 +17,7 @@ use subrun::domain::{
 };
 use subrun::proxy::ca::CertificateAuthority;
 use subrun::proxy::diagnostics::{MAX_RECENT_DIAGNOSTICS, TlsDiagnostics};
-use subrun::proxy::mitm::serve_mitm_with_diagnostics;
+use subrun::proxy::mitm::{MitmConfig, serve_mitm_with_config};
 use subrun::proxy::router::build_router_with_diagnostics;
 use subrun::proxy::transparent::{
     TransparentConfig, serve_transparent_with_config_and_diagnostics,
@@ -94,12 +94,16 @@ async fn start_harness(transparent_config: TransparentConfig) -> TestHarness {
             })
             .await;
     });
-    tokio::spawn(serve_mitm_with_diagnostics(
+    let mitm_config = MitmConfig {
+        allow_private_passthrough: transparent_config.allow_private_passthrough,
+    };
+    tokio::spawn(serve_mitm_with_config(
         mitm_listener,
         Arc::clone(&ca),
         router.clone(),
         shutdown_rx.clone(),
         Arc::clone(&diagnostics),
+        mitm_config,
     ));
     tokio::spawn(serve_transparent_with_config_and_diagnostics(
         transparent_listener,
