@@ -260,15 +260,29 @@ where
 }
 
 fn backend_error_response(protocol: ProviderProtocol, err: BackendError) -> Response {
-    let (status, err_type) = match &err {
-        BackendError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, "invalid_request_error"),
+    let (status, err_type, retry_after_secs) = match &err {
+        BackendError::InvalidRequest(_) => {
+            (StatusCode::BAD_REQUEST, "invalid_request_error", None)
+        }
+        BackendError::RateLimited { retry_after_secs } => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_error",
+            Some((*retry_after_secs).max(1)),
+        ),
         BackendError::UpstreamStatus { status, .. } => (
             StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY),
             "api_error",
+            None,
         ),
-        _ => (StatusCode::BAD_GATEWAY, "api_error"),
+        _ => (StatusCode::BAD_GATEWAY, "api_error", None),
     };
-    error_response(protocol, status, err_type, &err.to_string())
+    let mut resp = error_response(protocol, status, err_type, &err.to_string());
+    if let Some(secs) = retry_after_secs
+        && let Ok(val) = HeaderValue::from_str(&secs.to_string())
+    {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
 }
 
 fn error_response(

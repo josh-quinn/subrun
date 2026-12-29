@@ -35,8 +35,21 @@ pub enum ConfigError {
     },
     #[error("invalid pool argument: {0}")]
     InvalidPoolArg(String),
+    #[error("no backend or pool configured (pass --backend, --pool, or set `pool` in config.json)")]
+    MissingBackendOrPool,
     #[error("invalid configuration: {0}")]
     Validation(String),
+}
+
+/// Runtime configuration produced by merging an optional JSON config with CLI flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRuntimeConfig {
+    pub pool: Vec<BackendId>,
+    pub sticky_ttl_secs: u64,
+    pub default_cooldown_secs: u64,
+    pub quotas: BTreeMap<BackendId, BackendQuotaConfig>,
+    pub aliases: BTreeMap<String, ModelAliasTarget>,
+    pub vscode_lm: VscodeLmConfig,
 }
 
 /// Request and token ceiling for a single rolling quota window (`0` = unlimited).
@@ -114,25 +127,143 @@ impl SubrunConfig {
         resolve_model_alias(&self.aliases, requested_model)
     }
 
-    /// Validates structural invariants of the parsed configuration.
+    /// Validates structural invariants of the parsed configuration fail-closed.
+    ///
+    /// An empty `pool` is permitted so alias/quota/vscode_lm-only config files can be paired with
+    /// CLI `--backend` or `--pool`.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let mut seen = BTreeSet::new();
+        if self.sticky_ttl_secs == 0 {
+            return Err(ConfigError::Validation(
+                "sticky_ttl_secs must be greater than 0".to_owned(),
+            ));
+        }
+        if self.default_cooldown_secs == 0 {
+            return Err(ConfigError::Validation(
+                "default_cooldown_secs must be greater than 0".to_owned(),
+            ));
+        }
+
+        let mut pool_set = BTreeSet::new();
         for &backend in &self.pool {
-            if !seen.insert(backend) {
+            if !pool_set.insert(backend) {
                 return Err(ConfigError::Validation(format!(
                     "duplicate backend '{backend}' in pool"
                 )));
             }
         }
+
         for (pattern, target) in &self.aliases {
+            if pattern.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "alias key must not be empty".to_owned(),
+                ));
+            }
+            let star_count = pattern.matches('*').count();
+            if star_count > 1 || (star_count == 1 && !pattern.ends_with('*')) {
+                return Err(ConfigError::Validation(format!(
+                    "alias '{pattern}' may only use a single trailing '*' wildcard"
+                )));
+            }
             if target.model.trim().is_empty() {
                 return Err(ConfigError::Validation(format!(
                     "alias '{pattern}' has an empty target model"
                 )));
             }
+            if !pool_set.is_empty() && !pool_set.contains(&target.backend) {
+                return Err(ConfigError::Validation(format!(
+                    "alias '{pattern}' targets backend '{}' which is absent from pool",
+                    target.backend
+                )));
+            }
         }
+
+        // Reject multi-step alias cycles across distinct keys while allowing single-hop
+        // self-pinning (e.g. `claude-sonnet-4-5 -> claude-sonnet-4-5`) and prefix rewrites
+        // that resolve back to the same pattern key (e.g. `claude-sonnet-* -> claude-sonnet-4-5`).
+        for (start_key, start_target) in &self.aliases {
+            if start_target.model == *start_key {
+                continue;
+            }
+            let mut visited = BTreeSet::new();
+            visited.insert(start_key.as_str());
+            let mut prev_key = start_key.as_str();
+            let mut current_model = start_target.model.as_str();
+
+            while let Some((next_key, next_target)) =
+                resolve_model_alias_entry(&self.aliases, current_model)
+            {
+                if next_key == prev_key {
+                    break;
+                }
+                if !visited.insert(next_key) {
+                    return Err(ConfigError::Validation(format!(
+                        "alias cycle detected involving '{start_key}' and '{next_key}'"
+                    )));
+                }
+                prev_key = next_key;
+                current_model = next_target.model.as_str();
+            }
+        }
+
         Ok(())
     }
+}
+
+/// Merges optional JSON configuration with CLI `--backend` / `--pool` overrides.
+///
+/// Precedence: `--pool` overrides config `pool`; `--backend` selects a single backend while
+/// preserving config `aliases`, `quotas`, and `vscode_lm`; omitting both uses config `pool` if
+/// non-empty, otherwise fails closed with [`ConfigError::MissingBackendOrPool`].
+pub fn merge_runtime_config(
+    config: Option<SubrunConfig>,
+    cli_backend: Option<BackendId>,
+    cli_pool: Option<Vec<BackendId>>,
+) -> Result<ResolvedRuntimeConfig, ConfigError> {
+    if cli_backend.is_some() && cli_pool.is_some() {
+        return Err(ConfigError::Validation(
+            "--backend and --pool cannot be used together".to_owned(),
+        ));
+    }
+
+    let cfg = match config {
+        Some(c) => {
+            c.validate()?;
+            c
+        }
+        None => SubrunConfig::default(),
+    };
+
+    let pool = if let Some(explicit_pool) = cli_pool {
+        if explicit_pool.is_empty() {
+            return Err(ConfigError::InvalidPoolArg(
+                "pool list must not be empty".to_owned(),
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for &backend in &explicit_pool {
+            if !seen.insert(backend) {
+                return Err(ConfigError::InvalidPoolArg(format!(
+                    "duplicate backend '{backend}' in pool list"
+                )));
+            }
+        }
+        explicit_pool
+    } else if let Some(single) = cli_backend {
+        vec![single]
+    } else if !cfg.pool.is_empty() {
+        cfg.pool
+    } else {
+        return Err(ConfigError::MissingBackendOrPool);
+    };
+
+    Ok(ResolvedRuntimeConfig {
+        pool,
+        sticky_ttl_secs: cfg.sticky_ttl_secs,
+        default_cooldown_secs: cfg.default_cooldown_secs,
+        quotas: cfg.quotas,
+        aliases: cfg.aliases,
+        vscode_lm: cfg.vscode_lm,
+    })
 }
 
 /// Resolves an exact or longest trailing-`*` prefix alias in a single pass.
@@ -140,23 +271,30 @@ pub(crate) fn resolve_model_alias<'a>(
     aliases: &'a BTreeMap<String, ModelAliasTarget>,
     requested_model: &str,
 ) -> Option<&'a ModelAliasTarget> {
-    if let Some(exact) = aliases.get(requested_model) {
-        return Some(exact);
+    resolve_model_alias_entry(aliases, requested_model).map(|(_, target)| target)
+}
+
+fn resolve_model_alias_entry<'a>(
+    aliases: &'a BTreeMap<String, ModelAliasTarget>,
+    requested_model: &str,
+) -> Option<(&'a str, &'a ModelAliasTarget)> {
+    if let Some((key, target)) = aliases.get_key_value(requested_model) {
+        return Some((key.as_str(), target));
     }
 
-    let mut best: Option<(usize, &'a ModelAliasTarget)> = None;
+    let mut best: Option<(usize, &'a str, &'a ModelAliasTarget)> = None;
     for (pattern, target) in aliases {
         let Some(prefix) = pattern.strip_suffix('*') else {
             continue;
         };
         if requested_model.starts_with(prefix) {
             let prefix_len = prefix.len();
-            if best.is_none_or(|(best_len, _)| prefix_len > best_len) {
-                best = Some((prefix_len, target));
+            if best.is_none_or(|(best_len, _, _)| prefix_len > best_len) {
+                best = Some((prefix_len, pattern.as_str(), target));
             }
         }
     }
-    best.map(|(_, target)| target)
+    best.map(|(_, key, target)| (key, target))
 }
 
 /// Returns `$HOME/.config/subrun/config.json` when `HOME` is set.

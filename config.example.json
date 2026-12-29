@@ -1,0 +1,41 @@
+{
+  "pool": ["claude", "copilot", "agy", "vscode-lm"],
+  "sticky_ttl_secs": 3600,
+  "default_cooldown_secs": 60,
+  "quotas": {
+    "claude": {
+      "window_5h": {
+        "limit_requests": 100,
+        "limit_tokens": 500000
+      },
+      "window_7d": {
+        "limit_requests": 1000,
+        "limit_tokens": 5000000
+      }
+    },
+    "copilot": {
+      "window_5h": {
+        "limit_requests": 200,
+        "limit_tokens": 0
+      }
+    }
+  },
+  "aliases": {
+    "gpt-4o": {
+      "backend": "copilot",
+      "model": "gpt-4o"
+    },
+    "claude-sonnet-*": {
+      "backend": "claude",
+      "model": "claude-sonnet-4-5"
+    },
+    "claude-*": {
+      "backend": "claude",
+      "model": "claude-sonnet-4-5"
+    }
+  },
+  "vscode_lm": {
+    "url": "http://127.0.0.1:4000/v1/chat/completions",
+    "token": "replace-with-local-bridge-token"
+  }
+}
