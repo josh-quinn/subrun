@@ -70,7 +70,7 @@ Plans:
 
 Plans:
 - [x] 04-01: Structured `TlsHandshakeDiagnostic` classifier (`src/proxy/diagnostics.rs`), `WARN` remediation logging, `/healthz` counters, and untrusting `rustls` client tests
-- [ ] 04-02: Zero-crate boundary transports (`subrun bridge-stdio`, `subrun bridge-listen`, `subrun serve --unix-bind`) with `JoinSet` reaping and semaphore concurrency caps
+- [x] 04-02: Zero-crate boundary transports (`subrun bridge-stdio`, `subrun bridge-listen`, `subrun serve --unix-bind`) with `JoinSet` reaping and semaphore concurrency caps
 - [ ] 04-03: Complete `deploy/qubes/` ProxyVM + `qrexec` + multi-distro guest CA kit and live `scripts/smoke_phase4.sh` verification on macOS + OrbStack
 
 ## Progress
@@ -83,4 +83,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 3/3 | Complete | 2026-12-29 |
 | 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 3/3 | Complete | 2026-12-29 |
-| 4. Qubes OS ProxyVM & Detonation VM Boundary | 1/3 | In progress | - |
+| 4. Qubes OS ProxyVM & Detonation VM Boundary | 2/3 | In progress | - |
