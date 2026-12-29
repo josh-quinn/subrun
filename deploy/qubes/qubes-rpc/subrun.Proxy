@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec /usr/local/bin/subrun bridge-stdio --connect 127.0.0.1:8788

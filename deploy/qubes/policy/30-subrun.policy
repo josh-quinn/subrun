@@ -1,0 +1,8 @@
+# Install in dom0 at /etc/qubes/policy.d/30-subrun.policy
+#
+# Default-deny policy for the single-purpose subrun.Proxy qrexec service.
+# To allow one named untrusted AppVM to reach your trusted sys-ai qube,
+# add a specific rule above the deny-all fallback, for example:
+# subrun.Proxy * untrusted-dev sys-ai allow
+
+subrun.Proxy * @anyvm @anyvm deny
