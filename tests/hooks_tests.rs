@@ -242,6 +242,41 @@ fn generated_python_and_node_hooks_parse_and_behave_safely() {
     let stdout = String::from_utf8_lossy(&py_runtime.stdout);
     assert_eq!(stdout.trim(), merged_str);
 
+    // Verify shadowed downstream sitecustomize.py (such as Homebrew Python's) still runs first.
+    let downstream_dir = td.path().join("downstream_py");
+    let extra_site = td.path().join("extra_site_packages");
+    std::fs::create_dir_all(&downstream_dir).expect("create downstream_py");
+    std::fs::create_dir_all(&extra_site).expect("create extra_site_packages");
+    std::fs::write(
+        extra_site.join("certifi.py"),
+        "def where():\n    return '/orig/cacert.pem'\n",
+    )
+    .expect("write stub certifi.py");
+    std::fs::write(
+        downstream_dir.join("sitecustomize.py"),
+        format!(
+            "import sys\nsys.path.append({:?})\n",
+            extra_site.to_string_lossy()
+        ),
+    )
+    .expect("write downstream sitecustomize.py");
+    let merged_py_path = merge_pythonpath(
+        Some(&downstream_dir.to_string_lossy()),
+        &artifacts.python_hook_dir,
+    );
+    let chain_out = Command::new("python3")
+        .env("PYTHONPATH", &merged_py_path)
+        .env_remove("SSL_CERT_FILE")
+        .args(["-c", "import certifi; print(certifi.where())"])
+        .output()
+        .expect("run python3 chained sitecustomize check");
+    assert!(
+        chain_out.status.success(),
+        "chained sitecustomize check failed: {}",
+        String::from_utf8_lossy(&chain_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&chain_out.stdout).trim(), merged_str);
+
     // Check Node syntax and symbol flag installation when `node` is present.
     if Command::new("node").arg("--version").output().is_ok() {
         let node_check = Command::new("node")

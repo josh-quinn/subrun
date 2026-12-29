@@ -383,8 +383,36 @@ fn render_python_sitecustomize(ca_bundle_path: &Path) -> String {
 if not globals().get("_SUBRUN_PATCHED"):
     _SUBRUN_PATCHED = True
     try:
+        import importlib.util
         import os
         import ssl
+        import sys
+
+        # Chain-load the first shadowed sitecustomize.py (e.g. Homebrew Python's site-packages setup).
+        _this_file = os.path.realpath(__file__)
+        _this_dir = os.path.realpath(os.path.dirname(__file__))
+        for _entry in list(sys.path):
+            if not _entry:
+                continue
+            try:
+                if os.path.realpath(_entry) == _this_dir:
+                    continue
+                _candidate = os.path.join(_entry, "sitecustomize.py")
+                if not os.path.isfile(_candidate) or os.path.realpath(_candidate) == _this_file:
+                    continue
+            except Exception:
+                continue
+            try:
+                _spec = importlib.util.spec_from_file_location(
+                    "_subrun_chained_sitecustomize",
+                    _candidate,
+                )
+                if _spec is not None and _spec.loader is not None:
+                    _mod = importlib.util.module_from_spec(_spec)
+                    _spec.loader.exec_module(_mod)
+            except Exception:
+                pass
+            break
 
         _ca_path = _SUBRUN_CA_PATH or os.environ.get("SSL_CERT_FILE")
         if _ca_path and os.path.isfile(_ca_path):
