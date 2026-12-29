@@ -79,6 +79,10 @@ impl CertificateAuthority {
         &self.ca_pem
     }
 
+    pub fn ca_cert_der(&self) -> &[u8] {
+        self.ca_cert.der()
+    }
+
     /// Returns a cached TLS `ServerConfig` for an allowlisted AI host, minting on first use.
     pub fn server_config_for(&self, host: TargetHost) -> Result<Arc<ServerConfig>, CaError> {
         if let Ok(cache) = self.leaf_cache.lock()
