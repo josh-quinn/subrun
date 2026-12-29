@@ -1,2 +1,6 @@
 /target
 todo.md
+.claude/
+.github/
+.agents/
+AGENTS.md

@@ -1,0 +1,80 @@
+# Requirements: subrun
+
+**Defined:** 2026-12-29
+**Core Value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
+
+> Note: Initial brownfield draft derived from v0.1 codebase and conversation goals. Requirements for each phase are locked only after running `/gsd-spec-phase <N>` with user confirmation.
+
+## v1 Requirements
+
+### Tool Calling & Agentic Fidelity
+
+- [ ] **TOOL-01**: OpenAI `/v1/chat/completions` accepts `tools`, `tool_choice`, and `role: "tool"` messages and emits valid `tool_calls` (streaming SSE and non-streaming JSON) via dual tool-bridging strategy (ephemeral local MCP bridge AND prompt-injected `<tool_call>` XML lookahead fallback)
+- [ ] **TOOL-02**: Anthropic `/v1/messages` accepts `tools`, `tool_choice`, and `tool_result` blocks and emits valid `tool_use` content blocks (streaming SSE and non-streaming JSON) via the same dual tool-bridging strategy
+- [ ] **TOOL-03**: Structured outputs (`response_format` / `json_schema` / `output_config`) pass through or emulate cleanly without corrupting valid JSON
+- [ ] **TOOL-04**: Minimal smoke targets (hardcoded tool-calling fixtures + real unmodified macOS CLIs `simonw/llm`, `charmbracelet/mods`, `sigoden/aichat`) pass scripted verification unmodified (no `ARTEX` in Phase 1)
+
+### Container & Detonation Interception (Docker / OrbStack / Kali)
+
+- [ ] **CONT-01**: Transparent TLS/SNI interception listener (non-`CONNECT`, direct port-443 SNI termination) works behind Linux `iptables`/`nftables` `REDIRECT` rules for binaries that ignore `HTTPS_PROXY`
+- [ ] **CONT-02**: Container wrapper (`subrun container` or sidecar compose/netns helper) launches an unmodified Docker/OrbStack/Kali container with CA trust + transparent redirect to host `subrun serve`
+- [ ] **CONT-03**: Hardcoded-endpoint compiled Go and Rust test binaries (ignoring both `*_BASE_URL` and `HTTPS_PROXY`) route transparently through host `subrun serve` inside a Linux container
+- [ ] **CONT-04**: `ARTEX` runs unmodified inside Docker/OrbStack/Kali against host `subrun serve` with zero real credentials in the container
+
+### Multi-Subscription Routing & VS Code `vscode.lm`
+
+- [ ] **ROUT-01**: Model aliasing maps client model names (e.g. `gpt-4o`, `claude-sonnet-*`) to configured backend + model pairs
+- [ ] **ROUT-02**: Session-sticky `fill-first` scheduler with pre-stream rate-limit (429/error) failover routes across `claude`, `copilot`, `agy`, and `vscode-lm`
+- [ ] **ROUT-03**: Prefix-matched warm session reuse reduces multi-turn latency on ACP (`copilot`, `agy`) and Claude CLI workers
+- [ ] **ROUT-04**: Live end-to-end verification of `VscodeLmBackend` against a real local VS Code `vscode.lm` bridge extension
+
+### Qubes OS & Detonation VM Boundary
+
+- [ ] **QUBE-01**: Qubes `ProxyVM` setup script + transparent SNI listener redirects `vif+` port 443 AI traffic with guest-only CA installation
+- [ ] **QUBE-02**: Narrow host/ProxyVM boundary transport (`qrexec` or `vsock` bridge) keeps real subscription runtimes isolated from untrusted detonation VMs
+- [ ] **QUBE-03**: Clear diagnostic errors when a target binary uses certificate pinning or static `rustls-tls-webpki-roots`
+
+## v2 Requirements
+
+- **WIRE-01**: OpenAI `/v1/responses` endpoint support (including `previous_response_id` local state reconstruction)
+- **WIRE-02**: Google Gemini `streamGenerateContent` / `generateContent` endpoint support
+- **WIRE-03**: Local cryptographic reasoning-signature vault (`signature_delta`, `redacted_thinking`, `thoughtSignature`)
+- **HYBR-01**: Hybrid local-model (Ollama/LM Studio) pre-routing for trivial turns to preserve subscription quotas
+- **SEC-01**: Optional formally verified policy/redaction module experiment (e.g., Rattle in x86_64 OrbStack container)
+
+## Out of Scope
+
+| Feature | Reason |
+|---------|--------|
+| Windows host support | Explicitly deferred by user |
+| Consumer OAuth token harvesting / browser cookie scraping | High ToS / permanent account ban risk across providers |
+| Multi-user / network-resold proxy gateway | Violates provider intermediary policies; single-user local tool only |
+
+## Traceability
+
+| Requirement | Phase | Status |
+|-------------|-------|--------|
+| TOOL-01 | Phase 1 | Pending |
+| TOOL-02 | Phase 1 | Pending |
+| TOOL-03 | Phase 1 | Pending |
+| TOOL-04 | Phase 1 | Pending |
+| CONT-01 | Phase 2 | Pending |
+| CONT-02 | Phase 2 | Pending |
+| CONT-03 | Phase 2 | Pending |
+| CONT-04 | Phase 2 | Pending |
+| ROUT-01 | Phase 3 | Pending |
+| ROUT-02 | Phase 3 | Pending |
+| ROUT-03 | Phase 3 | Pending |
+| ROUT-04 | Phase 3 | Pending |
+| QUBE-01 | Phase 4 | Pending |
+| QUBE-02 | Phase 4 | Pending |
+| QUBE-03 | Phase 4 | Pending |
+
+**Coverage:**
+- v1 requirements: 15 total
+- Mapped to phases: 15
+- Unmapped: 0
+
+---
+*Requirements defined: 2026-12-29*
+*Last updated: 2026-12-29 after GSD Core onboarding (draft awaiting Phase 1 spec interview)*
