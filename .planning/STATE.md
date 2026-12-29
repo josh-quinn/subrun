@@ -22,8 +22,8 @@ See: .planning/PROJECT.md (updated 2026-12-29)
 
 Phase: 3 of 4 (Multi-Subscription Pooling, Warm Sessions & VS Code Bridge)
 Plan: 0 of TBD in current phase
-Status: Ready for spec interview (`/gsd-spec-phase 3`)
-Last activity: 2026-12-29 — Closed Phase 2 (`02-01`..`02-03` complete; 62/62 tests, live Kali Go/Rust + `artex-worker:local` + `artex:local` verified with 0 leaked sidecars)
+Status: Spec & Context locked — launching `gsd-planner` for Phase 3
+Last activity: 2026-12-29 — Locked `03-SPEC.md` (ambiguity 0.12) & `03-CONTEXT.md` (D-01..D-05) after live 2-turn persistent Claude `stream-json` probe; launching Phase 3 planner
 
 Progress: [█████░░░░░] 50%
 
