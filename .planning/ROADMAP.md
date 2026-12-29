@@ -54,7 +54,7 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 03-01: JSON config & model aliasing (`src/config.rs`), `PooledBackend` (`src/backend/pool.rs`), HTTP `429` + `Retry-After`, and `--config`/`--pool` CLI wiring
+- [x] 03-01: JSON config & model aliasing (`src/config.rs`), `PooledBackend` (`src/backend/pool.rs`), HTTP `429` + `Retry-After`, and `--config`/`--pool` CLI wiring
 - [ ] 03-02: Shared SHA-256 (`src/hash.rs`), rolling prefix-hash delta session cache (`src/session.rs`), and warm sessions on `AcpBackend` & persistent `ClaudeCliBackend`
 - [ ] 03-03: Bundled loopback VS Code extension (`extensions/subrun-lm-bridge/`), `VscodeLmBackend` bearer token auth + Rust-to-Node contract test, and live `scripts/smoke_phase3.sh`
 
@@ -77,5 +77,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 3/3 | Complete | 2026-12-29 |
-| 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/3 | In progress | - |
+| 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 1/3 | In progress | - |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |
