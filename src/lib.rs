@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod bridge;
+pub mod config;
 pub mod container;
 pub mod domain;
 pub mod hooks;

@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod claude_cli;
+pub mod pool;
 pub mod vscode_lm;
 
 use std::future::Future;
@@ -8,6 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::backend::acp::{AcpBackend, AcpConfig};
 use crate::backend::claude_cli::ClaudeCliBackend;
+use crate::backend::pool::PooledBackend;
 use crate::backend::vscode_lm::VscodeLmBackend;
 use crate::domain::{
     BackendError, BackendId, CanonicalEvent, CanonicalRequest, CanonicalRole, StopReason,
@@ -28,6 +30,7 @@ pub enum AnyBackend {
     Claude(ClaudeCliBackend),
     Acp(AcpBackend),
     VscodeLm(VscodeLmBackend),
+    Pool(Box<PooledBackend<AnyBackend>>),
 }
 
 impl AnyBackend {
@@ -54,15 +57,19 @@ impl AnyBackend {
 }
 
 impl Backend for AnyBackend {
-    async fn complete(
+    fn complete(
         &self,
         req: CanonicalRequest,
-    ) -> Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError> {
-        match self {
-            Self::Claude(b) => b.complete(req).await,
-            Self::Acp(b) => b.complete(req).await,
-            Self::VscodeLm(b) => b.complete(req).await,
-        }
+    ) -> impl Future<Output = Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError>>
+    + Send {
+        Box::pin(async move {
+            match self {
+                Self::Claude(b) => b.complete(req).await,
+                Self::Acp(b) => b.complete(req).await,
+                Self::VscodeLm(b) => b.complete(req).await,
+                Self::Pool(pool) => pool.complete(req).await,
+            }
+        })
     }
 }
 

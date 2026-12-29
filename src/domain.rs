@@ -5,7 +5,20 @@ use serde_json::Value;
 use thiserror::Error;
 
 /// Subscription runtime backend identifier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum BackendId {
     Claude,
     Copilot,
@@ -480,6 +493,8 @@ pub enum BackendError {
     },
     #[error("backend event channel closed")]
     ChannelClosed,
+    #[error("all backends are rate-limited or in cooldown; retry after {retry_after_secs}s")]
+    RateLimited { retry_after_secs: u64 },
     #[error("invalid request for backend: {0}")]
     InvalidRequest(String),
     #[error("{0}")]
