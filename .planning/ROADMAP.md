@@ -51,7 +51,12 @@ Plans:
   1. Config-driven model aliases map arbitrary client model names to chosen backends without modifying the client tool.
   2. When the primary backend returns a pre-stream rate-limit or spawn error, `subrun` fails over transparently to the next healthy backend while keeping active sessions sticky.
   3. `VscodeLmBackend` passes a live end-to-end test against a local VS Code `vscode.lm` bridge extension.
-**Plans**: TBD
+**Plans**: 3 plans
+
+Plans:
+- [ ] 03-01: JSON config & model aliasing (`src/config.rs`), `PooledBackend` (`src/backend/pool.rs`), HTTP `429` + `Retry-After`, and `--config`/`--pool` CLI wiring
+- [ ] 03-02: Shared SHA-256 (`src/hash.rs`), rolling prefix-hash delta session cache (`src/session.rs`), and warm sessions on `AcpBackend` & persistent `ClaudeCliBackend`
+- [ ] 03-03: Bundled loopback VS Code extension (`extensions/subrun-lm-bridge/`), `VscodeLmBackend` bearer token auth + Rust-to-Node contract test, and live `scripts/smoke_phase3.sh`
 
 ### Phase 4: Qubes OS ProxyVM & Detonation VM Boundary
 **Goal**: Untrusted detonation VMs and Qubes AppVMs route AI API traffic across a transparent network boundary (`ProxyVM` / `qrexec` / `vsock`) to trusted subscription runtimes with clear diagnostics for pinned binaries.
@@ -72,5 +77,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 3/3 | Complete | 2026-12-29 |
-| 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/TBD | Not started | - |
+| 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/3 | In progress | - |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |
