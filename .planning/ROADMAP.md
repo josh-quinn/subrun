@@ -21,7 +21,12 @@
   1. Unmodified OpenAI and Anthropic clients sending `tools` receive valid streaming and non-streaming `tool_calls` / `tool_use` responses and complete a multi-turn `tool_result` round-trip.
   2. Structured JSON output requests (`response_format` / schema) return schema-valid JSON without breaking streaming callers.
   3. Real unmodified targets (`simonw/llm`, `charmbracelet/mods`, `sigoden/aichat`) pass scripted smoke tests on macOS via `subrun exec`.
-**Plans**: TBD (run `/gsd-spec-phase 1` -> `/gsd-discuss-phase 1` -> `/gsd-plan-phase 1`)
+**Plans**: 3 plans
+
+Plans:
+- [ ] 01-01: Domain tool/JSON types, OpenAI & Anthropic tool codecs, and XML lookahead parser
+- [ ] 01-02: Ephemeral MCP bridge, dual-bridge backend integration (`--tool-bridge`), and MITM integration tests
+- [ ] 01-03: Minimal multi-turn tool/JSON fixtures and macOS CLI smoke verification
 
 ### Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali)
 **Goal**: Unmodified tools running inside Docker, OrbStack, or Kali containers—including compiled Go/Rust binaries that ignore `*_BASE_URL` and `HTTPS_PROXY`—route transparently to trusted host `subrun serve` with zero credentials inside the container.
@@ -60,7 +65,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Agentic Tool Calling & CLI Target Verification | 0/TBD | Not started | - |
+| 1. Agentic Tool Calling & CLI Target Verification | 0/3 | In progress | - |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 0/TBD | Not started | - |
 | 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/TBD | Not started | - |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |
