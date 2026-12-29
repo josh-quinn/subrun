@@ -24,7 +24,7 @@
 **Plans**: 3 plans
 
 Plans:
-- [ ] 01-01: Domain tool/JSON types, OpenAI & Anthropic tool codecs, and XML lookahead parser
+- [x] 01-01: Domain tool/JSON types, OpenAI & Anthropic tool codecs, and XML lookahead parser
 - [ ] 01-02: Ephemeral MCP bridge, dual-bridge backend integration (`--tool-bridge`), and MITM integration tests
 - [ ] 01-03: Minimal multi-turn tool/JSON fixtures and macOS CLI smoke verification
 
@@ -65,7 +65,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Agentic Tool Calling & CLI Target Verification | 0/3 | In progress | - |
+| 1. Agentic Tool Calling & CLI Target Verification | 1/3 | In progress | - |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 0/TBD | Not started | - |
 | 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/TBD | Not started | - |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |
