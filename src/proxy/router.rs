@@ -9,10 +9,14 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
 use serde_json::json;
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::backend::Backend;
-use crate::domain::{BackendError, BackendId, ProviderProtocol};
+use crate::bridge::xml::normalize_json_output;
+use crate::domain::{
+    BackendError, BackendId, CanonicalEvent, OutputFormat, ProviderProtocol,
+};
 use crate::protocol::anthropic::{self, AnthropicStreamEncoder};
 use crate::protocol::openai::{self, OpenAiStreamEncoder};
 use crate::protocol::sse::{collect_non_streaming, event_stream_to_sse};
@@ -74,6 +78,7 @@ async fn handle_openai_chat<B: Backend + 'static>(
 
     let model = req.model.clone();
     let stream = req.stream;
+    let output_format = req.output_format.clone();
     let rx = match state.backend.complete(req).await {
         Ok(rx) => rx,
         Err(err) => return backend_error_response(ProviderProtocol::OpenAiChat, err),
@@ -83,20 +88,26 @@ async fn handle_openai_chat<B: Backend + 'static>(
     let created = unix_timestamp_secs();
 
     if stream {
+        let rx = maybe_normalize_json_stream(rx, &output_format);
         let encoder = OpenAiStreamEncoder::new(id, model, created);
         sse_response(event_stream_to_sse(rx, encoder))
     } else {
         match collect_non_streaming(rx).await {
-            Ok(collected) => Json(openai::encode_non_streaming_response(
-                &id,
-                &model,
-                created,
-                collected.text,
-                collected.tool_calls,
-                collected.usage,
-                collected.stop_reason,
-            ))
-            .into_response(),
+            Ok(mut collected) => {
+                if output_format != OutputFormat::Text {
+                    collected.text = normalize_json_output(&collected.text);
+                }
+                Json(openai::encode_non_streaming_response(
+                    &id,
+                    &model,
+                    created,
+                    collected.text,
+                    collected.tool_calls,
+                    collected.usage,
+                    collected.stop_reason,
+                ))
+                .into_response()
+            }
             Err(err) => backend_error_response(ProviderProtocol::OpenAiChat, err),
         }
     }
@@ -120,6 +131,7 @@ async fn handle_anthropic_messages<B: Backend + 'static>(
 
     let model = req.model.clone();
     let stream = req.stream;
+    let output_format = req.output_format.clone();
     let rx = match state.backend.complete(req).await {
         Ok(rx) => rx,
         Err(err) => return backend_error_response(ProviderProtocol::AnthropicMessages, err),
@@ -128,22 +140,101 @@ async fn handle_anthropic_messages<B: Backend + 'static>(
     let id = format!("msg_{}", Uuid::new_v4().simple());
 
     if stream {
+        let rx = maybe_normalize_json_stream(rx, &output_format);
         let encoder = AnthropicStreamEncoder::new(id, model);
         sse_response(event_stream_to_sse(rx, encoder))
     } else {
         match collect_non_streaming(rx).await {
-            Ok(collected) => Json(anthropic::encode_non_streaming_response(
-                &id,
-                &model,
-                collected.text,
-                collected.tool_calls,
-                collected.usage,
-                collected.stop_reason,
-            ))
-            .into_response(),
+            Ok(mut collected) => {
+                if output_format != OutputFormat::Text {
+                    collected.text = normalize_json_output(&collected.text);
+                }
+                Json(anthropic::encode_non_streaming_response(
+                    &id,
+                    &model,
+                    collected.text,
+                    collected.tool_calls,
+                    collected.usage,
+                    collected.stop_reason,
+                ))
+                .into_response()
+            }
             Err(err) => backend_error_response(ProviderProtocol::AnthropicMessages, err),
         }
     }
+}
+
+fn maybe_normalize_json_stream(
+    rx: mpsc::Receiver<Result<CanonicalEvent, BackendError>>,
+    output_format: &OutputFormat,
+) -> mpsc::Receiver<Result<CanonicalEvent, BackendError>> {
+    if *output_format == OutputFormat::Text {
+        return rx;
+    }
+    normalize_json_event_stream(rx)
+}
+
+fn normalize_json_event_stream(
+    mut rx: mpsc::Receiver<Result<CanonicalEvent, BackendError>>,
+) -> mpsc::Receiver<Result<CanonicalEvent, BackendError>> {
+    let (tx, out_rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut text_buf = String::new();
+
+        while let Some(item) = rx.recv().await {
+            match item {
+                Ok(CanonicalEvent::TextDelta(delta)) => {
+                    text_buf.push_str(&delta);
+                }
+                Ok(event @ CanonicalEvent::ToolCallStart { .. }) => {
+                    if !text_buf.is_empty() {
+                        let normalized = normalize_json_output(&text_buf);
+                        text_buf.clear();
+                        if tx
+                            .send(Ok(CanonicalEvent::TextDelta(normalized)))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    if tx.send(Ok(event)).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(event @ CanonicalEvent::Done { .. }) => {
+                    if !text_buf.is_empty() {
+                        let normalized = normalize_json_output(&text_buf);
+                        text_buf.clear();
+                        if tx
+                            .send(Ok(CanonicalEvent::TextDelta(normalized)))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    let _ = tx.send(Ok(event)).await;
+                    return;
+                }
+                Ok(other) => {
+                    if tx.send(Ok(other)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(err)).await;
+                    return;
+                }
+            }
+        }
+
+        if !text_buf.is_empty() {
+            let normalized = normalize_json_output(&text_buf);
+            let _ = tx.send(Ok(CanonicalEvent::TextDelta(normalized))).await;
+        }
+    });
+    out_rx
 }
 
 async fn handle_models() -> Response {
