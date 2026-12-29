@@ -9,7 +9,7 @@
 - [x] **Phase 1: Agentic Tool Calling & CLI Target Verification** - Translate OpenAI/Anthropic tool calling and structured outputs and verify against real Python, Go, and Rust CLIs
 - [x] **Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali)** - Add transparent SNI port-443 interception and container sidecar/netns launcher to catch static Go/Rust binaries and run `ARTEX` unmodified
 - [x] **Phase 3: Multi-Subscription Pooling, Warm Sessions & VS Code Bridge** - Add model aliasing, session-sticky failover across `claude`/`copilot`/`agy`/`vscode-lm`, prefix-matched warm sessions, and live `vscode.lm` verification
-- [ ] **Phase 4: Qubes OS ProxyVM & Detonation VM Boundary** - Package transparent ProxyVM redirection, `qrexec`/vsock bridging, and TLS pinning diagnostics for air-gapped untrusted VMs
+- [x] **Phase 4: Qubes OS ProxyVM & Detonation VM Boundary** - Package transparent ProxyVM redirection, `qrexec`/vsock bridging, and TLS pinning diagnostics for air-gapped untrusted VMs
 
 ## Phase Details
 
@@ -71,7 +71,7 @@ Plans:
 Plans:
 - [x] 04-01: Structured `TlsHandshakeDiagnostic` classifier (`src/proxy/diagnostics.rs`), `WARN` remediation logging, `/healthz` counters, and untrusting `rustls` client tests
 - [x] 04-02: Zero-crate boundary transports (`subrun bridge-stdio`, `subrun bridge-listen`, `subrun serve --unix-bind`) with `JoinSet` reaping and semaphore concurrency caps
-- [ ] 04-03: Complete `deploy/qubes/` ProxyVM + `qrexec` + multi-distro guest CA kit and live `scripts/smoke_phase4.sh` verification on macOS + OrbStack
+- [x] 04-03: Complete `deploy/qubes/` ProxyVM + `qrexec` + multi-distro guest CA kit and live `scripts/smoke_phase4.sh` verification on macOS + OrbStack
 
 ## Progress
 
@@ -83,4 +83,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 3/3 | Complete | 2026-12-29 |
 | 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 3/3 | Complete | 2026-12-29 |
-| 4. Qubes OS ProxyVM & Detonation VM Boundary | 2/3 | In progress | - |
+| 4. Qubes OS ProxyVM & Detonation VM Boundary | 3/3 | Complete | 2026-12-29 |

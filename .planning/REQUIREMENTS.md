@@ -30,9 +30,9 @@
 
 ### Qubes OS & Detonation VM Boundary
 
-- [ ] **QUBE-01**: Qubes `ProxyVM` setup script + transparent SNI listener redirects `vif+` port 443 AI traffic with guest-only CA installation
-- [ ] **QUBE-02**: Narrow host/ProxyVM boundary transport (`qrexec` or `vsock` bridge) keeps real subscription runtimes isolated from untrusted detonation VMs
-- [ ] **QUBE-03**: Clear diagnostic errors when a target binary uses certificate pinning or static `rustls-tls-webpki-roots`
+- [x] **QUBE-01**: Qubes `ProxyVM` setup script (`deploy/qubes/proxyvm-redirect.sh` `nftables` + `iptables`) + `qubes-rpc/subrun.Proxy` + default-deny `30-subrun.policy` + multi-distro `install-guest-ca.sh` + `QUBES.md` redirects `vif+` port 443 AI traffic with guest-only public CA installation
+- [x] **QUBE-02**: Narrow host/ProxyVM boundary transports (`subrun bridge-stdio`, `subrun bridge-listen`, `subrun serve --unix-bind`) keep real subscription runtimes isolated from air-gapped `NetVM=none` Qubes AppVMs and detonation VMs
+- [x] **QUBE-03**: TLS handshake alerts caused by certificate-pinned or static `rustls-tls-webpki-roots` binaries produce explicit, actionable `WARN` diagnostics and bounded `GET /healthz` counters (`TlsDiagnostics`)
 
 ## v2 Requirements
 
@@ -70,9 +70,9 @@
 | ROUT-02 | Phase 3 | Complete |
 | ROUT-03 | Phase 3 | Complete |
 | ROUT-04 | Phase 3 | Complete |
-| QUBE-01 | Phase 4 | Pending |
-| QUBE-02 | Phase 4 | Pending |
-| QUBE-03 | Phase 4 | Pending |
+| QUBE-01 | Phase 4 | Complete |
+| QUBE-02 | Phase 4 | Complete |
+| QUBE-03 | Phase 4 | Complete |
 
 **Coverage:**
 - v1 requirements: 15 total

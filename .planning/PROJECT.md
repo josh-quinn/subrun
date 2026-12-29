@@ -19,11 +19,11 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 - ✓ Full OpenAI & Anthropic multi-turn tool calling (`tools`, `tool_choice`, `tool_calls`/`tool_use`, `role: "tool"`/`tool_result`), dual MCP + XML `<tool_call>` bridging (`--tool-bridge auto|mcp|xml`), structured JSON outputs, and 23/23 live `--mitm-only` smoke passes on `claude`, `copilot --acp`, and `agy acp` (41 tests, 0 clippy warnings) — Phase 1
 - ✓ Pure-Rust transparent TLS SNI listener (`--transparent-bind`), `subrun container` netns sidecar (`iptables` port-443 DNAT + hardened docker-arg isolation + guaranteed teardown), macOS Tier 3 hooks (`NODE_OPTIONS`, chained Python `sitecustomize.py`, `--electron` SPKI pin), and live OrbStack verification of static Go (`Proxy: nil`) + static Rust (`no_proxy()`) in Kali plus unmodified `artex-worker:local` & `artex:local` (62 tests, 0 clippy warnings, 0 leaked sidecars) — Phase 2
 - ✓ JSON config & model aliasing (`--config`, `--pool`), session-sticky `fill-first` `PooledBackend` with rolling `5h`/`7d` `>= 90%` quota shedding & strict pre-stream failover (HTTP `429` + `Retry-After`), rolling SHA-256 prefix-hash warm delta sessions on both `AcpBackend` & persistent `ClaudeCliBackend` (`--input-format stream-json`), and zero-dep loopback VS Code extension (`extensions/subrun-lm-bridge/`) verified live across `claude`/`copilot`/`agy` + Rust-to-Node contract tests (87 Rust + 6 Node tests, 0 clippy warnings) — Phase 3
+- ✓ Structured TLS pinning / `webpki-roots` diagnostics (`TlsDiagnostics`, `WARN` remediation + bounded `GET /healthz` counters), zero-crate boundary transports (`subrun bridge-stdio`, `subrun bridge-listen`, `subrun serve --unix-bind`), and fail-closed `deploy/qubes/` ProxyVM + `qrexec` + multi-distro guest CA kit verified live on macOS + OrbStack Kali/`netshoot` (107 Rust + 6 Node tests, 0 clippy warnings, 0 leaked containers/sockets) — Phase 4
 
 ### Active
 
-- [ ] Qubes OS `ProxyVM` & detonation VM transparent boundary mode (`vif+` redirect + `qrexec`/vsock transport, zero credentials on guest)
-- [ ] Additional API wire surfaces (OpenAI `/v1/responses`, Gemini `streamGenerateContent`) and clear TLS pinning diagnostics
+- [ ] v2 milestone backlog (see `.planning/REQUIREMENTS.md` v2 Requirements: OpenAI `/v1/responses`, Gemini `streamGenerateContent`, cryptographic reasoning-signature vault, multimodal/vision + `codex-acp`/`gemini` CLI, native macOS Tier 5 / rootless Linux netstack, Ollama hybrid pre-routing, optional Rattle policy gate)
 
 ### Out of Scope
 
