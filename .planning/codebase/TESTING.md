@@ -1,6 +1,6 @@
 # Testing
 
-## Automated Suite (109 Rust tests + 6 Node tests)
+## Automated Suite (110 Rust tests + 6 Node tests)
 Run all automated checks:
 ```bash
 cargo test
@@ -8,14 +8,14 @@ cargo clippy --all-targets -- -D warnings
 node --test extensions/subrun-lm-bridge/test/server.test.mjs
 ```
 
-### Rust Test Files (`tests/` — 95 tests; `src/` inline — 14 tests)
+### Rust Test Files (`tests/` — 96 tests; `src/` inline — 14 tests)
 | File | Count | Coverage |
 | --- | --- | --- |
 | `tests/core_tests.rs` | 22 | `StreamPhase`, `TargetHost`, OpenAI/Anthropic parsers & encoders, `ClaudeStreamParser`, ACP parsing, `vscode_lm` SSE, `CONNECT` parsing, env builder |
 | `tests/bridge_tests.rs` | 18 | Dual MCP + XML `<tool_call>` bridging, streaming lookahead, JSON normalization |
 | `tests/session_tests.rs` | 10 | Rolling SHA-256 prefix hashing, canonical JSON, LRU+TTL eviction, delta prompt rendering |
 | `tests/proxy_integration.rs` | 10 | Live-socket Tier 1 HTTP, Tier 2 TLS MITM, non-AI passthrough & SSRF 403 guard, streaming/tool calls |
-| `tests/pool_tests.rs` | 8 | Config parsing/validation, aliasing, cycle rejection, stickiness, `5h`/`7d` quota shedding, failover |
+| `tests/pool_tests.rs` | 9 | Config parsing/validation, aliasing, dynamic `/v1/models`, cycle rejection, stickiness, `5h`/`7d` quota shedding, failover |
 | `tests/bridge_transport_tests.rs` | 6 | `--unix-mode` validation, Unix socket bind/cleanup, `bridge-stdio`, bounded `bridge-listen`, shell-free `--exec` |
 | `tests/container_tests.rs` | 5 | Hardened docker arg validation, mount/env blocking, sidecar script, `SidecarGuard` cleanup |
 | `tests/hooks_tests.rs` | 5 | Node preload merge, Python `sitecustomize.py` chaining, DER SPKI pin, Electron flags |

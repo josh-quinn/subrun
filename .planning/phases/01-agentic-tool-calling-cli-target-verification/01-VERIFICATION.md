@@ -30,7 +30,7 @@ covered_files:
   - src/protocol/openai.rs
   - src/protocol/sse.rs
   - src/proxy/router.rs
-covered_digest: "v5:sha256:0868268e3da8a36383ed7e1e5c3a2363dbde448e7a67de1635c399cde03f79e8"
+covered_digest: "v5:sha256:eba7d325cb391e3ef7788cfb5da11c5e608437e4e8ecba5a5fa5efe132efc0cb"
 behavior_unverified: 0
 overrides_applied: 0
 ---
@@ -102,7 +102,7 @@ overrides_applied: 0
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Unit + integration suites (`core_tests`, `bridge_tests`, `proxy_integration`) | `cargo test` | 109 passed, 0 failed (incl. 14 lib tests, 22 `core_tests`, 18 `bridge_tests`, 10 `proxy_integration`) | ✓ PASS |
+| Unit + integration suites (`core_tests`, `bridge_tests`, `proxy_integration`) | `cargo test` | 110 passed, 0 failed (incl. 14 lib tests, 22 `core_tests`, 18 `bridge_tests`, 10 `proxy_integration`, 9 `pool_tests`) | ✓ PASS |
 | Clippy strict lint | `cargo clippy --all-targets -- -D warnings` | exit 0, 0 warnings | ✓ PASS |
 | `smoke_phase1.sh` live end-to-end run | `./scripts/smoke_phase1.sh` | `fixtures_passed=23 cli_targets_ran=3 cli_targets_skipped=0` (`llm`, `mods`, `aichat` all returned `OK`) | ✓ PASS |
 | Zero `unsafe` & zero debt markers | `grep -rn '\bunsafe\b' src/ tests/` & `TODO/FIXME/XXX/TBD` grep | `NO_UNSAFE`, `NO_DEBT_MARKERS` | ✓ PASS |
@@ -134,7 +134,7 @@ Cross-phase notes (tracked in `.planning/v1.0-MILESTONE-AUDIT.md`):
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `01-01..03-PLAN.md` `must_haves` + `01-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `01-01..03-PLAN.md` frontmatter
-**Automated checks:** `cargo test` (109/109), `cargo clippy --all-targets -- -D warnings` (pass), `./scripts/smoke_phase1.sh` (`23` fixtures + `3` real CLIs pass), `unsafe`/debt scan (clean)
+**Automated checks:** `cargo test` (110/110), `cargo clippy --all-targets -- -D warnings` (pass), `./scripts/smoke_phase1.sh` (`23` fixtures + `3` real CLIs pass), `unsafe`/debt scan (clean)
 **Human checks required:** 0
 
 ---

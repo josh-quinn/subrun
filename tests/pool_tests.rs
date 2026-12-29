@@ -920,3 +920,134 @@ async fn router_returns_200_on_pre_stream_failover_and_429_with_retry_after_when
     assert!((1..=WINDOW_5H_SECS).contains(&q_retry));
     q_server.abort();
 }
+
+#[tokio::test]
+async fn models_endpoint_reflects_configured_aliases_without_duplicates_or_wildcards() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Empty aliases preserve baseline defaults.
+    let plain_backend = Arc::new(MockBackend::new(vec![]));
+    let plain_router = build_router(plain_backend, BackendId::Claude);
+    let plain_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let plain_addr = plain_listener.local_addr().unwrap();
+    let plain_server = tokio::spawn(async move {
+        axum::serve(plain_listener, plain_router).await.unwrap();
+    });
+
+    let plain_body: serde_json::Value = client
+        .get(format!("http://{plain_addr}/v1/models"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let plain_entries: Vec<(&str, &str)> = plain_body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["id"].as_str().unwrap(), m["owned_by"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        plain_entries,
+        vec![
+            ("subrun-default", "subrun"),
+            ("gpt-4o", "subrun"),
+            ("claude-sonnet-4-5", "subrun"),
+        ]
+    );
+    plain_server.abort();
+
+    // 2. PooledBackend with exact and wildcard aliases advertises dynamic models cleanly.
+    let mut aliases = BTreeMap::new();
+    aliases.insert(
+        "gpt-4o".to_owned(),
+        ModelAliasTarget {
+            backend: BackendId::Copilot,
+            model: "gpt-4o".to_owned(),
+        },
+    );
+    aliases.insert(
+        "fast".to_owned(),
+        ModelAliasTarget {
+            backend: BackendId::Agy,
+            model: "gemini-2.5-flash".to_owned(),
+        },
+    );
+    aliases.insert(
+        "claude-sonnet-*".to_owned(),
+        ModelAliasTarget {
+            backend: BackendId::Claude,
+            model: "claude-sonnet-4-5".to_owned(),
+        },
+    );
+    aliases.insert(
+        "o3-*".to_owned(),
+        ModelAliasTarget {
+            backend: BackendId::Copilot,
+            model: "o3-mini".to_owned(),
+        },
+    );
+
+    let member = Arc::new(MockBackend::new(vec![]));
+    let pool = Arc::new(PooledBackend::new(
+        vec![
+            PoolMember {
+                id: BackendId::Claude,
+                backend: Arc::clone(&member),
+            },
+            PoolMember {
+                id: BackendId::Copilot,
+                backend: Arc::clone(&member),
+            },
+            PoolMember {
+                id: BackendId::Agy,
+                backend: Arc::clone(&member),
+            },
+        ],
+        PoolConfig {
+            aliases,
+            ..PoolConfig::default()
+        },
+    ));
+    let router = build_router(pool, BackendId::Claude);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    for path in ["/v1/models", "/openai/v1/models"] {
+        let body: serde_json::Value = client
+            .get(format!("http://{addr}{path}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["object"], "list");
+        let entries: Vec<(&str, &str)> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["id"].as_str().unwrap(), m["owned_by"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                ("subrun-default", "subrun"),
+                ("gpt-4o", "copilot"),
+                ("claude-sonnet-4-5", "claude"),
+                ("fast", "agy"),
+                ("o3-mini", "copilot"),
+            ],
+            "unexpected /v1/models payload on {path}"
+        );
+        assert!(
+            entries.iter().all(|(id, _)| !id.contains('*')),
+            "wildcard pattern must not appear as a literal model id"
+        );
+    }
+    server.abort();
+}

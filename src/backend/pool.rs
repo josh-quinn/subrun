@@ -495,6 +495,10 @@ impl<B> PooledBackend<B> {
 }
 
 impl<B: Backend + 'static> Backend for PooledBackend<B> {
+    fn model_aliases(&self) -> Option<&BTreeMap<String, ModelAliasTarget>> {
+        Some(&self.config.aliases)
+    }
+
     async fn complete(
         &self,
         req: CanonicalRequest,

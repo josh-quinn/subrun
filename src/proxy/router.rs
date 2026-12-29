@@ -20,7 +20,9 @@ use crate::domain::{
 use crate::protocol::anthropic::{self, AnthropicStreamEncoder};
 use crate::protocol::openai::{self, OpenAiStreamEncoder};
 use crate::protocol::sse::{collect_non_streaming, event_stream_to_sse};
-use crate::protocol::{healthz_response_with_diagnostics, models_response};
+use crate::protocol::{
+    healthz_response_with_diagnostics, models_response, models_response_for_aliases,
+};
 use crate::proxy::diagnostics::TlsDiagnostics;
 
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -66,8 +68,8 @@ pub fn build_router_with_diagnostics<B: Backend + 'static>(
             "/anthropic/v1/messages",
             post(handle_anthropic_messages::<B>),
         )
-        .route("/v1/models", get(handle_models))
-        .route("/openai/v1/models", get(handle_models))
+        .route("/v1/models", get(handle_models::<B>))
+        .route("/openai/v1/models", get(handle_models::<B>))
         .route("/healthz", get(handle_healthz::<B>))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
@@ -250,8 +252,12 @@ fn normalize_json_event_stream(
     out_rx
 }
 
-async fn handle_models() -> Response {
-    Json(models_response()).into_response()
+async fn handle_models<B: Backend + 'static>(State(state): State<AppState<B>>) -> Response {
+    let payload = match state.backend.model_aliases() {
+        Some(aliases) if !aliases.is_empty() => models_response_for_aliases(aliases),
+        _ => models_response(),
+    };
+    Json(payload).into_response()
 }
 
 async fn handle_healthz<B: Backend + 'static>(State(state): State<AppState<B>>) -> Response {

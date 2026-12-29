@@ -3,6 +3,7 @@ pub mod claude_cli;
 pub mod pool;
 pub mod vscode_lm;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use tokio::sync::mpsc;
@@ -11,6 +12,7 @@ use crate::backend::acp::{AcpBackend, AcpConfig};
 use crate::backend::claude_cli::ClaudeCliBackend;
 use crate::backend::pool::PooledBackend;
 use crate::backend::vscode_lm::VscodeLmBackend;
+use crate::config::ModelAliasTarget;
 use crate::domain::{
     BackendError, BackendId, CanonicalEvent, CanonicalRequest, CanonicalRole, StopReason,
     ToolBridgeMode, ToolCall, ToolChoice, Usage,
@@ -23,6 +25,11 @@ pub trait Backend: Send + Sync {
         req: CanonicalRequest,
     ) -> impl Future<Output = Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError>>
     + Send;
+
+    /// Optional configured model aliases advertised on `GET /v1/models`.
+    fn model_aliases(&self) -> Option<&BTreeMap<String, ModelAliasTarget>> {
+        None
+    }
 }
 
 /// Concrete dispatch enum over built-in subscription backends.
@@ -81,6 +88,13 @@ impl Backend for AnyBackend {
                 Self::Pool(pool) => pool.complete(req).await,
             }
         })
+    }
+
+    fn model_aliases(&self) -> Option<&BTreeMap<String, ModelAliasTarget>> {
+        match self {
+            Self::Pool(pool) => pool.model_aliases(),
+            _ => None,
+        }
     }
 }
 

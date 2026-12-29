@@ -27,7 +27,7 @@ covered_files:
   - src/proxy/mod.rs
   - src/proxy/router.rs
   - src/proxy/transparent.rs
-covered_digest: "v5:sha256:b2d3d2cbac1924b5cae021ccbd54db8bc5ee0adee5856ff6240c5a11c395e564"
+covered_digest: "v5:sha256:1ead10290da14dbee2563f965c7f71d853fa7a18af9fa50dee27cd38cdf84a32"
 behavior_unverified: 0
 overrides_applied: 0
 human_verification:
@@ -153,7 +153,7 @@ No blockers (`0` blockers, `0` `unsafe`, `0` debt markers). Cross-phase hardenin
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `04-01..03-PLAN.md` `must_haves` + `04-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `04-01..03-PLAN.md` frontmatter
-**Automated checks:** `cargo test` (108/108), `cargo clippy --all-targets -- -D warnings` (pass), Qubes script dry-run/validation (pass)
+**Automated checks:** `cargo test` (110/110), `cargo clippy --all-targets -- -D warnings` (pass), Qubes script dry-run/validation (pass)
 **Human checks required:** 3 (Xen Topology A, Xen Topology B, Fedora `update-ca-trust`)
 
 ---
