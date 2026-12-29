@@ -1,23 +1,38 @@
 # Testing
 
-## Automated Suite (`cargo test` — 13 tests passing)
-- `tests/core_tests.rs` (10 tests):
-  - `StreamPhase` state machine transitions
-  - `TargetHost` allowlist acceptance/rejection
-  - OpenAI & Anthropic request parsing and SSE/JSON encoding
-  - `ClaudeStreamParser` partial deltas, fallback, and error results
-  - `parse_acp_line` pre-prompt warning filtering and active delta emission
-  - `vscode_lm` SSE parsing, `CONNECT` authority parsing, `build_child_env`, and prompt rendering
-- `tests/proxy_integration.rs` (3 real-socket integration tests with `MockBackend`):
-  - Tier 1 plaintext OpenAI & Anthropic streaming/non-streaming
-  - Tier 2 real TLS `CONNECT` MITM to `https://api.openai.com` and `https://api.anthropic.com`
-  - Non-AI host raw TCP passthrough tunneling without MITM
+## Automated Suite (108 Rust tests + 6 Node tests)
+Run all automated checks:
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+node --test extensions/subrun-lm-bridge/test/server.test.mjs
+```
 
-## Live Hostile Fixtures (`fixtures/`)
-- `fixtures/hostile_openai.py` (Python stdlib `urllib`, hardcoded `https://api.openai.com/v1/chat/completions`)
-- `fixtures/hostile_anthropic.py` (Python stdlib `urllib`, hardcoded `https://api.anthropic.com/v1/messages`)
-- `fixtures/hostile_node.mjs` (Node 22+ `fetch()`, hardcoded `https://api.openai.com/v1/chat/completions`)
-- Verified live on macOS against `claude`, `copilot --acp`, and `agy acp` under `--mitm-only --stream` (all exited 0).
+### Rust Test Files (`tests/` — 95 tests; `src/` inline — 13 tests)
+| File | Count | Coverage |
+| --- | --- | --- |
+| `tests/core_tests.rs` | 22 | `StreamPhase`, `TargetHost`, OpenAI/Anthropic parsers & encoders, `ClaudeStreamParser`, ACP parsing, `vscode_lm` SSE, `CONNECT` parsing, env builder |
+| `tests/bridge_tests.rs` | 18 | Dual MCP + XML `<tool_call>` bridging, streaming lookahead, JSON normalization |
+| `tests/session_tests.rs` | 10 | Rolling SHA-256 prefix hashing, canonical JSON, LRU+TTL eviction, delta prompt rendering |
+| `tests/proxy_integration.rs` | 10 | Live-socket Tier 1 HTTP, Tier 2 TLS MITM, non-AI passthrough & SSRF 403 guard, streaming/tool calls |
+| `tests/pool_tests.rs` | 8 | Config parsing/validation, aliasing, cycle rejection, stickiness, `5h`/`7d` quota shedding, failover |
+| `tests/bridge_transport_tests.rs` | 6 | `--unix-mode` validation, Unix socket bind/cleanup, `bridge-stdio`, bounded `bridge-listen`, shell-free `--exec` |
+| `tests/container_tests.rs` | 5 | Hardened docker arg validation, mount/env blocking, sidecar script, `SidecarGuard` cleanup |
+| `tests/hooks_tests.rs` | 5 | Node preload merge, Python `sitecustomize.py` chaining, DER SPKI pin, Electron flags |
+| `tests/sni_tests.rs` | 5 | Pure-Rust TLS ClientHello SNI parsing, multi-record reassembly, malformed/overflow guards |
+| `tests/diagnostics_tests.rs` | 4 | TLS alert classification, redaction, ring buffer eviction, `/healthz` snapshot |
+| `tests/vscode_lm_contract.rs` | 2 | Real Rust `VscodeLmBackend` <-> Node `extensions/subrun-lm-bridge/server.js` contract |
 
-## Gaps to Cover Next
-- No automated tests yet for tool-calling (`tools`/`tool_calls`/`tool_result`), real Go/Rust CLI targets (`mods`, `aichat`), containerized Docker/OrbStack/Kali targets (`ARTEX`), or live VS Code `vscode.lm` bridge.
+### Node Tests (`extensions/subrun-lm-bridge/test/server.test.mjs` — 6 tests)
+Loopback-only enforcement, Bearer token SHA-256 timing-safe auth (`401`), `400`/`404`/`413` handling, streaming/non-streaming tool calls, and disconnect `CancellationToken` cancellation.
+
+## Fixtures & Live Smoke Scripts
+- `fixtures/`: `hostile_openai.py`, `hostile_anthropic.py`, `hostile_node.mjs`, `tool_openai.py`, `tool_anthropic.py`, `tool_node.mjs`, `structured_json.py`, `hostile_go/`, `hostile_rust/`.
+- `scripts/smoke_phase1.sh` (env: `SUBRUN_SMOKE_BACKENDS`, `SUBRUN_SMOKE_BRIDGES`): Live tool calling & structured JSON.
+- `scripts/smoke_phase2.sh [backend]` (env: `SUBRUN_SMOKE_BACKEND`): Live OrbStack container sidecar + static Go/Rust + `ARTEX`.
+- `scripts/smoke_phase3.sh`: Auto-detects installed `claude`/`copilot`/`agy`, exercises config/pool/warm sessions/VS Code bridge tests.
+- `scripts/smoke_phase4.sh [backend]` (env: `SUBRUN_SMOKE_BACKEND`): Live diagnostics, `bridge-stdio`/`bridge-listen`/`--unix-bind`, Qubes scripts in Kali/`netshoot`.
+
+## Remaining Test Gaps
+- Bare-metal Xen Qubes `ProxyVM` and `dom0` `qrexec` execution (verified only via Linux containers and local process tunnels on macOS).
+- Live interactive VS Code Extension Development Host `vscode.lm` invocation (contract tested against `server.js` with mock `lm`).

@@ -1,38 +1,43 @@
-# subrun — Architecture Sketch (v0.1)
+# subrun — Architecture Design (v1.0)
 
 ## Goal
-Run unmodified API-key AI tools (Python, Node.js, Go, Rust, containers like ARTEX) across macOS, Docker/OrbStack/Kali, and detonation VMs/Qubes without forking upstream repos or exposing real subscription credentials inside untrusted targets.
+Run unmodified API-key AI tools (Python, Node.js, Go, Rust, Electron, and containers like `ARTEX`) across macOS, Docker/OrbStack/Kali, and detonation VMs / Qubes OS without forking upstream repos or exposing real subscription credentials inside untrusted targets.
 
-## Two Candidate Shapes
+## Architecture (Shape A: Single-Crate Hexagonal Rust Binary)
 
-### Shape A (Selected): Single-crate Rust binary + unified Axum router for Tier 1 & Tier 2 + `mpsc` event channel
-- **Core domain (`src/domain.rs`)**: Branded types (`BackendId`, `TargetHost`, `ProviderProtocol`), `CanonicalRequest`, `CanonicalEvent` enum, and `StreamPhase` state machine (`Pending -> Streaming -> Closed`).
-- **Protocol boundary (`src/protocol/`)**: Pure parsers for OpenAI `/v1/chat/completions` and Anthropic `/v1/messages` + exhaustive SSE/JSON serializers driven by `CanonicalEvent`.
-- **Backends (`src/backend/`)**: Single `Backend` trait returning `tokio::sync::mpsc::Receiver<Result<CanonicalEvent, BackendError>>`.
-  - `AcpBackend`: Persistent JSON-RPC 2.0 `stdio` worker driving both `copilot --acp` and `agy acp` (handles `initialize`, `session/new`, `session/prompt`, ignores pre-prompt `session/update` warnings).
-  - `ClaudeCliBackend`: Runs `claude -p --setting-sources "" --no-session-persistence --output-format stream-json --include-partial-messages --verbose --tools "" --disable-slash-commands`, parsing `stream_event` deltas.
-  - `VscodeLmBackend`: Forwards OpenAI-compatible requests to a local `vscode-lm-proxy` / `http-lm-api` endpoint.
-- **Unified proxy (`src/proxy/`)**:
-  - `ca.rs`: Ephemeral Root CA (`rcgen`) + per-domain leaf cert cache + merged system+local CA PEM bundle.
-  - `router.rs`: One `axum::Router` handling `/v1/chat/completions`, `/openai/v1/chat/completions`, `/v1/messages`, `/anthropic/v1/messages`, `/v1/models`, `/healthz`.
-  - `mitm.rs`: Selective `CONNECT` proxy. Non-AI domains tunnel untouched via `copy_bidirectional`. Allowlisted AI domains (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) terminate TLS with an in-memory `rcgen` leaf cert + `tokio-rustls` and serve the *exact same* `axum::Router` over the decrypted stream.
-- **CLI & launchers (`src/launcher.rs`, `src/main.rs`)**:
-  - `subrun exec --backend <claude|copilot|agy|vscode-lm> [--mitm-only] -- <cmd> [args...]`: Injects Tier 1 (`*_BASE_URL` + dummy keys) and Tier 2 (`HTTPS_PROXY` + merged CA env vars) unless `--mitm-only` is set (for testing hardcoded-endpoint interception), forwards child exit code, cleans up ephemeral CA dir.
-  - `subrun serve --backend <...> --bind 127.0.0.1:8787 --mitm-bind 127.0.0.1:8788`: Persistent daemon mode for Docker/OrbStack/Kali containers and Qubes ProxyVMs, writing the CA cert path and printing container/ProxyVM wiring hints.
+- **Core domain (`src/domain.rs`, `src/hash.rs`)**: Branded enums (`BackendId`, `TargetHost`, `ProviderProtocol`, `ToolBridgeMode`), `CanonicalRequest` (messages, `tools`, `tool_choice`, `output_format`), `CanonicalEvent` (text deltas, tool-call start/delta/end, usage, stop reason), `StreamPhase` state machine (`Pending -> Streaming -> BetweenBlocks -> Closed`), and pure-Rust FIPS 180-4 SHA-256 (`src/hash.rs`).
+- **Config & pooling (`src/config.rs`, `src/backend/pool.rs`)**:
+  - Strict JSON config (`#[serde(deny_unknown_fields)]`) loaded from `--config` or `$HOME/.config/subrun/config.json` with exact + longest trailing-`*` model aliases, cycle checks, and CLI > env > config precedence.
+  - `PooledBackend`: sequential `fill-first` routing with session stickiness (`MAX_STICKY_ENTRIES = 1024`, TTL `sticky_ttl_secs`), rolling integer-bucket `5h` (`60s` buckets) and `7d` (`3600s` buckets) `>= 90%` quota shedding, strict pre-stream failover, and HTTP `429` + `Retry-After` cooldowns (`default_cooldown_secs`, transient `min(15, default_cooldown_secs)`).
+- **Warm prefix-hashed delta sessions (`src/session.rs`)**: Length-prefixed canonical SHA-256 rolling prefix hashes over `[version, model, system, tools, tool_choice, output_format, messages...]`, LRU + TTL eviction (`DEFAULT_SESSION_TTL = 3600s`), sending only newly appended delta messages on hit.
+- **Dual tool & structured-output bridge (`src/bridge/`)**:
+  - `mcp.rs`: Ephemeral localhost Streamable-HTTP MCP server (`subrun_tools`, `127.0.0.1:0/mcp`, random Bearer token, `250ms` capture grace) capturing tool calls without host side effects.
+  - `xml.rs`: Zero-IO streaming `<tool_call>` lookahead parser and JSON output normalizer.
+  - Controlled by `--tool-bridge auto|mcp|xml` (default `auto`).
+- **Protocol boundary (`src/protocol/`)**: OpenAI `/v1/chat/completions` and Anthropic `/v1/messages` parsers and SSE/JSON encoders (including `tools`, `tool_choice`, `tool_calls`/`tool_use`, `role: "tool"`/`tool_result`, and `response_format` / JSON schema), plus static `/v1/models` and `/healthz` (with optional `tls_diagnostics`).
+- **Backends (`src/backend/`)**: Single `Backend` trait returning `tokio::sync::mpsc::Receiver<Result<CanonicalEvent, BackendError>>` via `AnyBackend`:
+  - `ClaudeCliBackend` (`claude_cli.rs`): Uses `claude -p --setting-sources "" --no-session-persistence --output-format stream-json --include-partial-messages --verbose --tools "" --disable-slash-commands --permission-mode dontAsk`; maintains a warm `--input-format stream-json` slot (`capacity = 1`) for non-schema text/XML turns and spawns one-shot processes for `JsonSchema` or MCP tool turns.
+  - `AcpBackend` (`acp.rs`): Persistent warm JSON-RPC 2.0 `stdio` actor driving `copilot --acp` (builtin tools denied, `subrun_tools` allowed, isolated `HOME` on macOS) and `agy acp` (`--sandbox --include-default-customizations=false`), ignoring pre-prompt `session/update` warnings and caching up to `16` warm sessions.
+  - `VscodeLmBackend` (`vscode_lm.rs`): Forwards OpenAI-compatible requests (with optional Bearer auth and `--no-proxy` HTTP client) to `extensions/subrun-lm-bridge/` (zero-dependency loopback-only VS Code extension using SHA-256 + `crypto.timingSafeEqual` auth, `16 MiB` limit, and disconnect cancellation).
+- **Unified proxy & diagnostics (`src/proxy/`)**:
+  - `ca.rs`: Ephemeral in-memory Root CA (`rcgen`, AKI enabled) + per-host leaf cache + public `subrun-ca.pem` / `subrun-ca-bundle.pem` (`0o644` inside `0o755` dir).
+  - `router.rs`: One `axum::Router` (`16 MiB` limit) handling `/v1/chat/completions`, `/openai/v1/chat/completions`, `/v1/messages`, `/anthropic/v1/messages`, `/v1/models`, `/openai/v1/models`, `/healthz`.
+  - `mitm.rs`: Selective `CONNECT` proxy terminating TLS for allowlisted AI hosts (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) into the unified router; non-AI `CONNECT` passthrough enforces `is_blocked_passthrough_ip` + `is_self_listener_target` by default (`MitmConfig::default().allow_private_passthrough == false`, replying `HTTP/1.1 403 Forbidden` when blocked or `502 Bad Gateway` on resolve/connect failure) before raw `copy_bidirectional` tunneling.
+  - `sni.rs` + `transparent.rs`: Pure-Rust ClientHello SNI parser (`MAX_CLIENT_HELLO_WIRE_BYTES = 20 KiB`) + `PrefixedStream` replay listener for port-443 DNAT traffic; blocks non-public IPs (`0.0.0.0/8`, loopback, RFC1918, link-local, broadcast, multicast, IPv6 unspecified/loopback/link-local/ULA, IPv4-mapped IPv6) and self-listener loops on non-AI passthrough.
+  - `diagnostics.rs`: Thread-safe bounded (`32` events) metadata-only `TlsDiagnostics` store classifying `unknown_ca`, `certificate_unknown`, `bad_certificate`, `handshake_eof`, and `other_tls_error`, logging actionable `WARN` remediation lines, and serving snapshots under `GET /healthz`.
+- **Interception, containers & boundary transports (`src/hooks.rs`, `src/container.rs`, `src/bridge_transport.rs`, `src/launcher.rs`, `src/main.rs`)**:
+  - `hooks.rs`: Ephemeral Node.js `undici` `EnvHttpProxyAgent` preload (`NODE_OPTIONS`), chained Python `sitecustomize.py` patching `certifi.where` and `ssl.create_default_context` (`PYTHONPATH`), and Chromium/Electron proxy + SHA-256 SPKI pin flags (`--electron`).
+  - `container.rs`: `subrun container` spawns ephemeral host listeners, a single `NET_ADMIN` sidecar (`nicolaka/netshoot:v0.14`) applying `iptables` port-443 DNAT to `host.docker.internal`, validates docker flags fail-closed (no `--privileged`, `--network`/`--net`, `--env-file`, `NET_ADMIN`/`ALL`, non-dummy API keys, or sensitive host mounts), and cleans up via `SidecarGuard`.
+  - `bridge_transport.rs`: `--unix-bind` (mode `0600`, rejects `0000`/`>0777`/`0o002`, refuses non-sockets, targets `mitm|http|transparent`), `subrun bridge-stdio`, and `subrun bridge-listen` (bounded `--max-connections 64`, shell-free `--exec`).
+  - `deploy/qubes/`: Fail-closed Qubes OS `ProxyVM` (`nftables`/`iptables`) redirect script, `subrun.Proxy` `qrexec` endpoint, default-deny `30-subrun.policy`, multi-distro `install-guest-ca.sh`, and `QUBES.md`.
 
-### Shape B (Rejected): Multi-crate workspace + `hudsucker` middleware + `Pin<Box<dyn Stream>>`
-- Rejected because `hudsucker` splits plaintext Tier 1 routing and MITM Tier 2 routing into two handler paths, multi-crate boilerplate adds friction without removing illegal states, and boxed async `Stream` lifetimes complicate backend traits compared to `tokio::sync::mpsc::Receiver`.
+## Rejected Alternative (`Shape B`)
+Multi-crate workspace + `hudsucker` middleware + boxed `Pin<Box<dyn Stream>>` was rejected because it duplicates Tier 1 vs Tier 2 routing handlers and adds async trait boxing overhead without improving type safety.
 
-## Authoritative Wire Formats Verified Locally (2026-12-29)
-- `copilot --acp --disable-builtin-mcps --no-custom-instructions`: JSON-RPC 2.0 `initialize` -> `session/new` -> `session/prompt`; emits `session/update` with `update.sessionUpdate == "agent_message_chunk"` and `update.content = {"type":"text","text":"..."}`; may emit warning `agent_message_chunk` notifications *before* `session/prompt` (must ignore until prompt is active).
-- `agy acp`: Identical ACP JSON-RPC 2.0 protocol (`session/update` -> `agent_message_chunk`).
-- `claude -p ... --setting-sources "" --no-session-persistence --output-format stream-json --include-partial-messages --verbose --tools "" --disable-slash-commands`: Keeps subscription auth (unlike `--bare`), skips user hooks, emits `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"..."}}}` and final `{"type":"result",...}`.
-
-## Accepted Implementation Deviations (reviewed & accepted by owner, 2026-12-29)
-- Dropped `rustls-pemfile` (`rcgen` yields DER directly and `reqwest::Certificate::from_pem` parses PEM directly).
-- Added explicit `rustls` (`ring` provider) to avoid `aws-lc-rs` CMake build dependencies on macOS/Linux.
-- Enabled X.509 Authority Key Identifier (AKI) on both CA and leaf certificates so Python 3.15 / OpenSSL strict verification accepts ephemeral leaf certs.
-- Injected `NO_PROXY=127.0.0.1,localhost` / `no_proxy=127.0.0.1,localhost` so Tier 1 loopback calls bypass `HTTPS_PROXY`, and explicitly stripped pre-existing `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` under `--mitm-only`.
-- Used `AnyBackend` + native RPIT `impl Future + Send` on `Backend::complete` (zero `async-trait` boxing).
-- Kept CA private key strictly in memory (only public PEMs written to disk).
-
+## Accepted Implementation Decisions
+- Explicit `rustls` `ring` provider (avoids `aws-lc-rs` CMake dependency) and X.509 AKI on CA + leaf certs (strict OpenSSL / Python verification).
+- Pure-Rust FIPS 180-4 SHA-256 (`src/hash.rs`) and `ClientHello` SNI parser (`src/proxy/sni.rs`) — zero extra crypto or TLS-parsing crate dependencies.
+- `AnyBackend` + native RPIT `impl Future + Send` on `Backend::complete` (zero `async-trait` boxing).
+- `claude -p --setting-sources ""` instead of `--bare` (retains subscription OAuth while skipping user hooks).
+- `NO_PROXY=127.0.0.1,localhost` / `no_proxy=127.0.0.1,localhost` so Tier 1 loopback bypasses `HTTPS_PROXY`; `--mitm-only` explicitly strips pre-existing `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL`.
+- `subrun bridge-stdio` exits via `std::process::exit(code)` after flushing stdio so Tokio teardown cannot hang on blocked stdin reads.
