@@ -9,10 +9,10 @@
 
 ### Tool Calling & Agentic Fidelity
 
-- [ ] **TOOL-01**: OpenAI `/v1/chat/completions` accepts `tools`, `tool_choice`, and `role: "tool"` messages and emits valid `tool_calls` (streaming SSE and non-streaming JSON) via dual tool-bridging strategy (ephemeral local MCP bridge AND prompt-injected `<tool_call>` XML lookahead fallback)
-- [ ] **TOOL-02**: Anthropic `/v1/messages` accepts `tools`, `tool_choice`, and `tool_result` blocks and emits valid `tool_use` content blocks (streaming SSE and non-streaming JSON) via the same dual tool-bridging strategy
-- [ ] **TOOL-03**: Structured outputs (`response_format` / `json_schema` / `output_config`) pass through or emulate cleanly without corrupting valid JSON
-- [ ] **TOOL-04**: Minimal smoke targets (hardcoded tool-calling fixtures + real unmodified macOS CLIs `simonw/llm`, `charmbracelet/mods`, `sigoden/aichat`) pass scripted verification unmodified (no `ARTEX` in Phase 1)
+- [x] **TOOL-01**: OpenAI `/v1/chat/completions` accepts `tools`, `tool_choice`, and `role: "tool"` messages and emits valid `tool_calls` (streaming SSE and non-streaming JSON) via dual tool-bridging strategy (ephemeral local MCP bridge AND prompt-injected `<tool_call>` XML lookahead fallback)
+- [x] **TOOL-02**: Anthropic `/v1/messages` accepts `tools`, `tool_choice`, and `tool_result` blocks and emits valid `tool_use` content blocks (streaming SSE and non-streaming JSON) via the same dual tool-bridging strategy
+- [x] **TOOL-03**: Structured outputs (`response_format` / `json_schema` / `output_config`) pass through or emulate cleanly without corrupting valid JSON
+- [x] **TOOL-04**: Minimal smoke targets (hardcoded tool-calling fixtures + real unmodified macOS CLIs `simonw/llm`, `charmbracelet/mods`, `sigoden/aichat`) pass scripted verification unmodified (no `ARTEX` in Phase 1)
 
 ### Container & Detonation Interception (Docker / OrbStack / Kali)
 
@@ -57,10 +57,10 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| TOOL-01 | Phase 1 | Pending |
-| TOOL-02 | Phase 1 | Pending |
-| TOOL-03 | Phase 1 | Pending |
-| TOOL-04 | Phase 1 | Pending |
+| TOOL-01 | Phase 1 | Complete |
+| TOOL-02 | Phase 1 | Complete |
+| TOOL-03 | Phase 1 | Complete |
+| TOOL-04 | Phase 1 | Complete |
 | CONT-01 | Phase 2 | Pending |
 | CONT-02 | Phase 2 | Pending |
 | CONT-03 | Phase 2 | Pending |

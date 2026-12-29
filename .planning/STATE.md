@@ -1,12 +1,12 @@
 ---
 gsd_state_version: '1.0'
-status: executing
+status: planning
 progress:
   total_phases: 4
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 3
-  completed_plans: 2
-  percent: 17
+  completed_plans: 3
+  percent: 25
 ---
 
 # Project State
@@ -16,29 +16,29 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-29)
 
 **Core value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
-**Current focus:** Phase 1 — Agentic Tool Calling & CLI Target Verification (Wave 2 complete; executing Wave 3: 01-03-PLAN.md)
+**Current focus:** Phase 2 — Container & Detonation Interception (Docker / OrbStack / Kali)
 
 ## Current Position
 
-Phase: 1 of 4 (Agentic Tool Calling & CLI Target Verification)
-Plan: 3 of 3 in current phase
-Status: Executing Wave 3 (`01-03-PLAN.md`)
-Last activity: 2026-12-29 — Merged Wave 2 (`01-02-PLAN.md`, 40/40 tests, 0 clippy warnings) to main; launching Wave 3 executor
+Phase: 2 of 4 (Container & Detonation Interception (Docker / OrbStack / Kali))
+Plan: 0 of TBD in current phase
+Status: Ready for spec interview (`/gsd-spec-phase 2`)
+Last activity: 2026-12-29 — Merged Wave 3 (`01-03`), 41/41 Rust tests + 23/23 live `--mitm-only` smoke tests passing on `claude`, `copilot`, and `agy`
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [███░░░░░░░] 25%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 0
-- Average duration: -
-- Total execution time: 0.0 hours
+- Total plans completed: 3
+- Average duration: ~9 min
+- Total execution time: 0.45 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| - | - | - | - |
+| 1. Agentic Tool Calling & CLI Target Verification | 3/3 | ~27 min | ~9 min |
 
 ## Accumulated Context
 
@@ -46,17 +46,17 @@ Progress: [░░░░░░░░░░] 0%
 
 Full log in `.planning/PROJECT.md`. Recent decisions affecting current work:
 
-- v0.1: Rust single-crate hexagonal architecture with unified `axum::Router` for Tier 1 HTTP + Tier 2 TLS MITM (`tokio-rustls` + `rcgen` AKI).
-- v0.1: Verified live streaming MITM on macOS against `claude -p --setting-sources ""`, `copilot --acp`, and `agy acp`.
-- Onboarding: Installed GSD Core v1.26.0 locally (`--local --relative-includes --profile=full`) for Claude Code, Copilot, and Antigravity.
+- Phase 1: Dual tool-bridging (`--tool-bridge auto|mcp|xml`) with ephemeral localhost Streamable-HTTP `McpBridge` + pure `XmlToolCallParser` lookahead state machine (zero new deps, zero `unsafe`).
+- Phase 1: Isolated `COPILOT_HOME` to a per-process ephemeral `TempDir` on macOS + `COPILOT_PLUGIN_DIR_ONLY=true` + `--deny-tool=shell|write|read|url|memory` + `--allow-tool=subrun_tools`.
+- Phase 1: `ClaudeStreamParser` extracts `result.structured_output` and `StructuredOutput` `tool_use` payloads for `--json-schema` without leaking `stop_reason: "tool_use"`.
 
 ### Pending Todos
 
-None yet.
+- Optional local CLI install to exercise the 3 skipped real CLI probes in `scripts/smoke_phase1.sh`: `brew install llm charmbracelet/tap/mods aichat`.
 
 ### Blockers/Concerns
 
-None yet. Phase 1–4 roadmap confirmed; locking Phase 1 `01-SPEC.md`.
+None.
 
 ## Deferred Items
 
@@ -66,6 +66,6 @@ None yet. Phase 1–4 roadmap confirmed; locking Phase 1 `01-SPEC.md`.
 
 ## Session Continuity
 
-Last session: 2026-12-29 17:15
-Stopped at: Completed GSD Core install + brownfield `.planning/` bootstrap; awaiting user review of roadmap & Phase 1 spec interview questions
+Last session: 2026-12-29 18:37
+Stopped at: Phase 1 complete and merged to `main`; ready to start `/gsd-spec-phase 2` (Docker/OrbStack/Kali transparent interception + `ARTEX`)
 Resume file: None

@@ -16,10 +16,10 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 - ✓ Live streaming & non-streaming delegation to unmodified `claude -p`, `copilot --acp`, and `agy acp`, plus HTTP forwarding to a local VS Code `vscode.lm` bridge — v0.1
 - ✓ `subrun exec` launcher (with `--mitm-only`) and `subrun serve` persistent daemon printing container/ProxyVM setup — v0.1
 - ✓ Automated test suite (13 tests, `clippy -D warnings` clean) and 3 live-verified hostile hardcoded-URL fixtures (`hostile_openai.py`, `hostile_anthropic.py`, `hostile_node.mjs`) — v0.1
+- ✓ Full OpenAI & Anthropic multi-turn tool calling (`tools`, `tool_choice`, `tool_calls`/`tool_use`, `role: "tool"`/`tool_result`), dual MCP + XML `<tool_call>` bridging (`--tool-bridge auto|mcp|xml`), structured JSON outputs, and 23/23 live `--mitm-only` smoke passes on `claude`, `copilot --acp`, and `agy acp` (41 tests, 0 clippy warnings) — Phase 1
 
 ### Active
 
-- [ ] Agentic tool-calling & multi-turn fidelity (`tools`/`tool_calls`/`tool_use`/`tool_result`, structured outputs, warm session/prefix reuse) so real targets (`mods`, `aichat`, `ARTEX`) work unmodified
 - [ ] Container & detonation transparent interception (Docker/OrbStack/Kali sidecar or Linux rootless `netns` / `iptables` redirect) catching static Go/Rust binaries that ignore `HTTPS_PROXY`
 - [ ] Multi-subscription pooling, model aliasing, rate-limit failover across `claude`, `copilot`, `agy`, and live-verified VS Code `vscode.lm` bridge
 - [ ] Qubes OS `ProxyVM` & detonation VM transparent boundary mode (`vif+` redirect + `qrexec`/vsock transport, zero credentials on guest)

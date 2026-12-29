@@ -6,7 +6,7 @@
 
 ## Phases
 
-- [ ] **Phase 1: Agentic Tool Calling & CLI Target Verification** - Translate OpenAI/Anthropic tool calling and structured outputs and verify against real Python, Go, and Rust CLIs
+- [x] **Phase 1: Agentic Tool Calling & CLI Target Verification** - Translate OpenAI/Anthropic tool calling and structured outputs and verify against real Python, Go, and Rust CLIs
 - [ ] **Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali)** - Add transparent SNI port-443 interception and container sidecar/netns launcher to catch static Go/Rust binaries and run `ARTEX` unmodified
 - [ ] **Phase 3: Multi-Subscription Pooling, Warm Sessions & VS Code Bridge** - Add model aliasing, session-sticky failover across `claude`/`copilot`/`agy`/`vscode-lm`, prefix-matched warm sessions, and live `vscode.lm` verification
 - [ ] **Phase 4: Qubes OS ProxyVM & Detonation VM Boundary** - Package transparent ProxyVM redirection, `qrexec`/vsock bridging, and TLS pinning diagnostics for air-gapped untrusted VMs
@@ -26,7 +26,7 @@
 Plans:
 - [x] 01-01: Domain tool/JSON types, OpenAI & Anthropic tool codecs, and XML lookahead parser
 - [x] 01-02: Ephemeral MCP bridge, dual-bridge backend integration (`--tool-bridge`), and MITM integration tests
-- [ ] 01-03: Minimal multi-turn tool/JSON fixtures and macOS CLI smoke verification
+- [x] 01-03: Minimal multi-turn tool/JSON fixtures and macOS CLI smoke verification
 
 ### Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali)
 **Goal**: Unmodified tools running inside Docker, OrbStack, or Kali containers—including compiled Go/Rust binaries that ignore `*_BASE_URL` and `HTTPS_PROXY`—route transparently to trusted host `subrun serve` with zero credentials inside the container.
@@ -65,7 +65,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Agentic Tool Calling & CLI Target Verification | 2/3 | In progress | - |
+| 1. Agentic Tool Calling & CLI Target Verification | 3/3 | Complete | 2026-12-29 |
 | 2. Container & Detonation Interception (Docker / OrbStack / Kali) | 0/TBD | Not started | - |
 | 3. Multi-Subscription Pooling, Warm Sessions & VS Code Bridge | 0/TBD | Not started | - |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | 0/TBD | Not started | - |
