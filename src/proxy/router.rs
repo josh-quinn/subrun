@@ -136,6 +136,7 @@ async fn handle_anthropic_messages<B: Backend + 'static>(
                 &id,
                 &model,
                 collected.text,
+                collected.tool_calls,
                 collected.usage,
                 collected.stop_reason,
             ))

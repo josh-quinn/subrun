@@ -251,6 +251,7 @@ fn anthropic_stream_and_json_encoding() {
         "msg_1",
         "claude-sonnet-4-5",
         "Hi there".to_owned(),
+        Vec::new(),
         Usage {
             input_tokens: 4,
             output_tokens: 7,
@@ -759,4 +760,263 @@ async fn openai_stream_and_collected_response_encode_parallel_tool_calls() {
         resp["choices"][0]["message"]["tool_calls"][1]["function"]["arguments"],
         "{}"
     );
+}
+
+#[test]
+fn anthropic_parses_tools_choices_tool_blocks_and_output_config() {
+    let body = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 256,
+        "tools": [
+            {
+                "name": "get_weather",
+                "description": "Lookup weather",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "city": { "type": "string" } },
+                    "required": ["city"]
+                }
+            },
+            {
+                "name": "add_numbers",
+                "input_schema": { "type": "object" }
+            }
+        ],
+        "tool_choice": { "type": "tool", "name": "get_weather" },
+        "output_config": {
+            "format": {
+                "type": "json_schema",
+                "name": "weather_out",
+                "schema": { "type": "object", "required": ["temp"] }
+            }
+        },
+        "messages": [
+            { "role": "user", "content": "Weather?" },
+            {
+                "role": "assistant",
+                "content": [
+                    { "type": "text", "text": "Checking." },
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "get_weather",
+                        "input": { "city": "Dublin" }
+                    }
+                ]
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": [{ "type": "text", "text": "15C" }],
+                        "is_error": true
+                    },
+                    { "type": "text", "text": "Now summarize." }
+                ]
+            }
+        ]
+    }))
+    .unwrap();
+
+    let req = parse_messages_request(&body).unwrap();
+    assert_eq!(req.tools.len(), 2);
+    assert_eq!(req.tool_choice, ToolChoice::Tool("get_weather".to_owned()));
+    assert_eq!(
+        req.output_format,
+        OutputFormat::JsonSchema {
+            name: "weather_out".to_owned(),
+            schema: json!({ "type": "object", "required": ["temp"] }),
+            strict: true,
+        }
+    );
+    assert_eq!(req.messages.len(), 4);
+    assert_eq!(req.messages[1].content, "Checking.");
+    assert_eq!(req.messages[1].tool_calls.len(), 1);
+    assert_eq!(req.messages[1].tool_calls[0].id, "toolu_1");
+    assert_eq!(
+        req.messages[1].tool_calls[0].arguments,
+        json!({ "city": "Dublin" })
+    );
+    assert_eq!(req.messages[2].role, CanonicalRole::Tool);
+    let tr = req.messages[2].tool_result.as_ref().unwrap();
+    assert_eq!(tr.tool_call_id, "toolu_1");
+    assert_eq!(tr.content, "15C");
+    assert!(tr.is_error);
+    assert_eq!(req.messages[3].role, CanonicalRole::User);
+    assert_eq!(req.messages[3].content, "Now summarize.");
+
+    let any_body = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 64,
+        "tools": [{ "name": "ping", "input_schema": { "type": "object" } }],
+        "tool_choice": { "type": "any" },
+        "output_config": { "format": { "type": "json_object" } },
+        "messages": [{ "role": "user", "content": "hi" }]
+    }))
+    .unwrap();
+    let any_req = parse_messages_request(&any_body).unwrap();
+    assert_eq!(any_req.tool_choice, ToolChoice::Required);
+    assert_eq!(any_req.output_format, OutputFormat::JsonObject);
+
+    let none_body = serde_json::to_vec(&json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 64,
+        "tools": [{ "name": "ping", "input_schema": { "type": "object" } }],
+        "tool_choice": { "type": "none" },
+        "messages": [{ "role": "user", "content": "hi" }]
+    }))
+    .unwrap();
+    let none_req = parse_messages_request(&none_body).unwrap();
+    assert_eq!(none_req.tool_choice, ToolChoice::None);
+    assert!(none_req.effective_tools().is_empty());
+}
+
+#[test]
+fn anthropic_rejects_invalid_tools_and_unknown_tool_choice() {
+    let missing_name = serde_json::to_vec(&json!({
+        "messages": [{ "role": "user", "content": "hi" }],
+        "tools": [{ "input_schema": { "type": "object" } }]
+    }))
+    .unwrap();
+    assert!(matches!(
+        parse_messages_request(&missing_name),
+        Err(ProtocolError::InvalidRequest(_))
+    ));
+
+    let non_object_schema = serde_json::to_vec(&json!({
+        "messages": [{ "role": "user", "content": "hi" }],
+        "tools": [{ "name": "ping", "input_schema": "bad" }]
+    }))
+    .unwrap();
+    assert!(matches!(
+        parse_messages_request(&non_object_schema),
+        Err(ProtocolError::InvalidRequest(_))
+    ));
+
+    let unknown_choice = serde_json::to_vec(&json!({
+        "messages": [{ "role": "user", "content": "hi" }],
+        "tools": [{ "name": "ping", "input_schema": { "type": "object" } }],
+        "tool_choice": { "type": "tool", "name": "nope" }
+    }))
+    .unwrap();
+    assert!(matches!(
+        parse_messages_request(&unknown_choice),
+        Err(ProtocolError::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn anthropic_stream_and_json_encode_parallel_tool_use_with_exact_ordering() {
+    let mut enc = AnthropicStreamEncoder::new("msg_p".to_owned(), "claude-sonnet-4-5".to_owned());
+    let mut frames = enc.start_events();
+    frames.extend(
+        enc.encode_event(CanonicalEvent::TextDelta("Working.".to_owned()))
+            .unwrap(),
+    );
+    frames.extend(
+        enc.encode_event(CanonicalEvent::ToolCallStart {
+            index: 0,
+            id: "toolu_0".to_owned(),
+            name: "get_weather".to_owned(),
+        })
+        .unwrap(),
+    );
+    frames.extend(
+        enc.encode_event(CanonicalEvent::ToolCallDelta {
+            index: 0,
+            arguments_json: "{\"city\":\"Dublin\"}".to_owned(),
+        })
+        .unwrap(),
+    );
+    frames.extend(
+        enc.encode_event(CanonicalEvent::ToolCallEnd { index: 0 })
+            .unwrap(),
+    );
+    frames.extend(
+        enc.encode_event(CanonicalEvent::ToolCallStart {
+            index: 1,
+            id: "toolu_1".to_owned(),
+            name: "add_numbers".to_owned(),
+        })
+        .unwrap(),
+    );
+    frames.extend(
+        enc.encode_event(CanonicalEvent::ToolCallDelta {
+            index: 1,
+            arguments_json: "{\"a\":2,\"b\":3}".to_owned(),
+        })
+        .unwrap(),
+    );
+    frames.extend(
+        enc.encode_event(CanonicalEvent::ToolCallEnd { index: 1 })
+            .unwrap(),
+    );
+    frames.extend(
+        enc.encode_event(CanonicalEvent::Done {
+            stop_reason: StopReason::ToolUse,
+        })
+        .unwrap(),
+    );
+
+    let event_names: Vec<&str> = frames
+        .iter()
+        .map(|f| f.lines().next().unwrap().strip_prefix("event: ").unwrap())
+        .collect();
+    assert_eq!(
+        event_names,
+        vec![
+            "message_start",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop",
+        ]
+    );
+    let stop_count = event_names
+        .iter()
+        .filter(|&&name| name == "content_block_stop")
+        .count();
+    assert_eq!(stop_count, 3);
+    assert!(frames[1].contains("\"index\":0") && frames[1].contains("\"type\":\"text\""));
+    assert!(frames[4].contains("\"index\":1") && frames[4].contains("\"type\":\"tool_use\""));
+    assert!(frames[5].contains("\"type\":\"input_json_delta\""));
+    assert!(frames[7].contains("\"index\":2") && frames[7].contains("\"id\":\"toolu_1\""));
+    assert!(frames[10].contains("\"stop_reason\":\"tool_use\""));
+
+    let json = anthropic_non_streaming(
+        "msg_p",
+        "claude-sonnet-4-5",
+        String::new(),
+        vec![
+            ToolCall {
+                id: "toolu_0".to_owned(),
+                name: "get_weather".to_owned(),
+                arguments: json!({ "city": "Dublin" }),
+            },
+            ToolCall {
+                id: "toolu_1".to_owned(),
+                name: "add_numbers".to_owned(),
+                arguments: json!({ "a": 2, "b": 3 }),
+            },
+        ],
+        Usage {
+            input_tokens: 10,
+            output_tokens: 8,
+        },
+        StopReason::ToolUse,
+    );
+    assert_eq!(json["content"].as_array().unwrap().len(), 2);
+    assert_eq!(json["content"][0]["type"], "tool_use");
+    assert_eq!(json["content"][0]["input"], json!({ "city": "Dublin" }));
+    assert_eq!(json["content"][1]["name"], "add_numbers");
+    assert_eq!(json["stop_reason"], "tool_use");
 }
