@@ -22,8 +22,8 @@ See: .planning/PROJECT.md (updated 2026-12-29)
 
 Phase: 2 of 4 (Container & Detonation Interception (Docker / OrbStack / Kali))
 Plan: 0 of TBD in current phase
-Status: Ready for spec interview (`/gsd-spec-phase 2`)
-Last activity: 2026-12-29 — Merged Wave 3 (`01-03`), 41/41 Rust tests + 23/23 live `--mitm-only` smoke tests passing on `claude`, `copilot`, and `agy`
+Status: Spec & Context locked — launching `gsd-planner` for Phase 2
+Last activity: 2026-12-29 — Locked `02-SPEC.md` (ambiguity 0.12) & `02-CONTEXT.md` (D-01..D-05); launching Phase 2 planner
 
 Progress: [███░░░░░░░] 25%
 

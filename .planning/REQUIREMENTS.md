@@ -16,7 +16,7 @@
 
 ### Container & Detonation Interception (Docker / OrbStack / Kali)
 
-- [ ] **CONT-01**: Transparent TLS/SNI interception listener (non-`CONNECT`, direct port-443 SNI termination) works behind Linux `iptables`/`nftables` `REDIRECT` rules and rootless Linux user-space netstack fallback (`unshare -Urn` + `gvisor-tap-vsock` / `graftcp`) for binaries that ignore `HTTPS_PROXY`
+- [ ] **CONT-01**: Transparent TLS/SNI interception listener (non-`CONNECT`, direct port-443 SNI termination) works behind Linux `iptables`/`nftables` `REDIRECT`/`DNAT` rules for binaries that ignore `HTTPS_PROXY`
 - [ ] **CONT-02**: Container wrapper (`subrun container` or sidecar compose/netns helper) launches an unmodified Docker/OrbStack/Kali container with CA trust + transparent redirect to host `subrun serve`; macOS launcher adds Tier 3 runtime/desktop hooks (`NODE_OPTIONS=--require`, Python `sitecustomize.py`, Electron `--host-resolver-rules` + SPKI hash) for uncooperative interpreted/Electron apps
 - [ ] **CONT-03**: Hardcoded-endpoint compiled Go and Rust test binaries (ignoring both `*_BASE_URL` and `HTTPS_PROXY`) route transparently through host `subrun serve` inside a Linux container
 - [ ] **CONT-04**: `ARTEX` runs unmodified inside Docker/OrbStack/Kali against host `subrun serve` with zero real credentials in the container
@@ -41,6 +41,7 @@
 - **WIRE-03**: Local cryptographic reasoning-signature vault (`signature_delta`, `redacted_thinking`, `thoughtSignature`)
 - **WIRE-04**: Multimodal/vision input forwarding (`image_url` -> inline base64 / ACP image prompt blocks) and additional ACP/CLI adapters (`codex-acp`, `gemini` CLI)
 - **INTC-01**: Native macOS Tier 5 transparent redirector (`NETransparentProxyProvider` / `mitmproxy_rs`) for stubborn macOS binaries outside containers
+- **INTC-02**: Rootless non-`CAP_NET_ADMIN` Linux netstack interception (`unshare -Urn` + `gvisor-tap-vsock` / `graftcp`)
 - **HYBR-01**: Hybrid local-model (Ollama/LM Studio) pre-routing for trivial turns to preserve subscription quotas
 - **SEC-01**: Optional formally verified policy/redaction module experiment (e.g., Rattle in x86_64 OrbStack container)
 
