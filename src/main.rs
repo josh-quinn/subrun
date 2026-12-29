@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
-use subrun::domain::BackendId;
+use subrun::domain::{BackendId, ToolBridgeMode};
 use subrun::launcher::{DEFAULT_VSCODE_LM_URL, ExecOptions, ServeOptions, run_exec, run_serve};
 
 #[derive(Debug, Parser)]
@@ -20,6 +20,8 @@ enum Commands {
     Exec {
         #[arg(long, value_enum)]
         backend: BackendId,
+        #[arg(long, value_enum, default_value_t = ToolBridgeMode::Auto)]
+        tool_bridge: ToolBridgeMode,
         #[arg(long, default_value = DEFAULT_VSCODE_LM_URL)]
         vscode_lm_url: String,
         /// Omit OPENAI_BASE_URL and ANTHROPIC_BASE_URL to force selective TLS MITM interception.
@@ -34,6 +36,8 @@ enum Commands {
     Serve {
         #[arg(long, value_enum)]
         backend: BackendId,
+        #[arg(long, value_enum, default_value_t = ToolBridgeMode::Auto)]
+        tool_bridge: ToolBridgeMode,
         #[arg(long, default_value = "127.0.0.1:8787")]
         bind: String,
         #[arg(long, default_value = "127.0.0.1:8788")]
@@ -61,6 +65,7 @@ async fn main() -> ExitCode {
     let result = match cli.command {
         Commands::Exec {
             backend,
+            tool_bridge,
             vscode_lm_url,
             mitm_only,
             command,
@@ -68,6 +73,7 @@ async fn main() -> ExitCode {
         } => {
             run_exec(ExecOptions {
                 backend,
+                tool_bridge,
                 vscode_lm_url,
                 mitm_only,
                 command,
@@ -76,6 +82,7 @@ async fn main() -> ExitCode {
         }
         Commands::Serve {
             backend,
+            tool_bridge,
             bind,
             mitm_bind,
             ca_dir,
@@ -84,6 +91,7 @@ async fn main() -> ExitCode {
         } => {
             run_serve(ServeOptions {
                 backend,
+                tool_bridge,
                 bind,
                 mitm_bind,
                 ca_dir,

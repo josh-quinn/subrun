@@ -1,26 +1,108 @@
+use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
-use tracing::debug;
+use tracing::{debug, warn};
 
-use crate::backend::{Backend, render_prompt_with_system};
-use crate::domain::{BackendError, BackendId, CanonicalEvent, CanonicalRequest, StopReason, Usage};
+use crate::backend::{
+    Backend, append_system_section, build_mcp_tool_choice_prompt, emit_tool_calls,
+    render_prompt_with_system,
+};
+use crate::bridge::mcp::{DEFAULT_MCP_CAPTURE_GRACE, MCP_SERVER_NAME, McpBridge};
+use crate::bridge::xml::{XmlToolCallParser, build_json_output_prompt, build_xml_tool_prompt};
+use crate::domain::{
+    BackendError, BackendId, CanonicalEvent, CanonicalRequest, OutputFormat, StopReason,
+    ToolBridgeMode, ToolDefinition, Usage,
+};
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttemptMode {
+    Plain,
+    Mcp,
+    Xml,
+}
+
+enum AttemptOutcome {
+    Completed {
+        deferred_end: Option<(Usage, StopReason)>,
+        saw_structured_output: bool,
+    },
+    Disconnected,
+}
+
+/// Builds exact CLI arguments for `claude -p`.
+///
+/// Keeps `-p <prompt>` ahead of variadic flags (`--tools`, `--allowedTools`) so the prompt is
+/// never consumed as a tool name, disables built-in host tools, and attaches MCP flags only when
+/// `mcp_config_path` is provided and `effective_tools` is non-empty (D-03, D-04, D-05).
+pub fn build_claude_args(
+    req: &CanonicalRequest,
+    prompt: &str,
+    mcp_config_path: Option<&Path>,
+    allowed_mcp_tools: &[String],
+) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_owned(),
+        prompt.to_owned(),
+        "--setting-sources".to_owned(),
+        String::new(),
+        "--no-session-persistence".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "--include-partial-messages".to_owned(),
+        "--verbose".to_owned(),
+        "--tools".to_owned(),
+        String::new(),
+        "--disable-slash-commands".to_owned(),
+        "--permission-mode".to_owned(),
+        "dontAsk".to_owned(),
+    ];
+
+    if let Some(sys) = req.system.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.push("--system-prompt".to_owned());
+        args.push(sys.to_owned());
+    }
+
+    if let OutputFormat::JsonSchema { schema, .. } = &req.output_format {
+        args.push("--json-schema".to_owned());
+        args.push(serde_json::to_string(schema).unwrap_or_else(|_| "{}".to_owned()));
+    }
+
+    if let Some(config_path) = mcp_config_path
+        && !req.effective_tools().is_empty()
+    {
+        args.push("--strict-mcp-config".to_owned());
+        args.push("--mcp-config".to_owned());
+        args.push(config_path.to_string_lossy().into_owned());
+        if !allowed_mcp_tools.is_empty() {
+            args.push("--allowedTools".to_owned());
+            args.push(allowed_mcp_tools.join(","));
+        }
+    }
+
+    args
+}
 
 /// Spawns the official `claude` CLI in subscription-authenticated streaming print mode.
 #[derive(Clone, Debug)]
 pub struct ClaudeCliBackend {
     program: String,
+    tool_bridge: ToolBridgeMode,
+    capture_grace: Duration,
 }
 
 impl Default for ClaudeCliBackend {
     fn default() -> Self {
         Self {
             program: "claude".to_owned(),
+            tool_bridge: ToolBridgeMode::Auto,
+            capture_grace: DEFAULT_MCP_CAPTURE_GRACE,
         }
     }
 }
@@ -29,7 +111,19 @@ impl ClaudeCliBackend {
     pub fn new(program: impl Into<String>) -> Self {
         Self {
             program: program.into(),
+            tool_bridge: ToolBridgeMode::Auto,
+            capture_grace: DEFAULT_MCP_CAPTURE_GRACE,
         }
+    }
+
+    pub fn with_tool_bridge(mut self, tool_bridge: ToolBridgeMode) -> Self {
+        self.tool_bridge = tool_bridge;
+        self
+    }
+
+    pub fn with_capture_grace(mut self, capture_grace: Duration) -> Self {
+        self.capture_grace = capture_grace;
+        self
     }
 }
 
@@ -38,101 +132,138 @@ impl Backend for ClaudeCliBackend {
         &self,
         req: CanonicalRequest,
     ) -> Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError> {
-        let prompt = render_prompt_with_system(&req, false);
-        let mut cmd = Command::new(&self.program);
-        cmd.arg("-p")
-            .arg(&prompt)
-            .args([
-                "--setting-sources",
-                "",
-                "--no-session-persistence",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-                "--verbose",
-                "--tools",
-                "",
-                "--disable-slash-commands",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        if let Some(sys) = req.system.as_deref().filter(|s| !s.trim().is_empty()) {
-            cmd.arg("--system-prompt").arg(sys);
-        }
-
-        let mut child = cmd.spawn().map_err(|source| BackendError::SpawnFailed {
-            backend: BackendId::Claude,
-            source,
-        })?;
-
-        let stdout = child.stdout.take().ok_or_else(|| {
-            BackendError::Protocol("claude stdout pipe unavailable".to_owned())
-        })?;
-        let stderr = child.stderr.take();
-
+        let program = self.program.clone();
+        let tool_bridge = self.tool_bridge;
+        let capture_grace = self.capture_grace;
         let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
 
         tokio::spawn(async move {
-            let stderr_task = tokio::spawn(async move {
-                let mut buf = String::new();
-                if let Some(err_stream) = stderr {
-                    let mut lines = BufReader::new(err_stream).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        debug!(backend = "claude", stderr = %line, "claude stderr");
-                        if buf.len() < 4096 {
-                            if !buf.is_empty() {
-                                buf.push('\n');
-                            }
-                            buf.push_str(&line);
-                        }
-                    }
+            let effective_tools: Vec<ToolDefinition> =
+                req.effective_tools().into_iter().cloned().collect();
+            let orig_output_format = req.output_format.clone();
+            let mut emitted_output = false;
+
+            let modes: &[AttemptMode] = if effective_tools.is_empty() {
+                &[AttemptMode::Plain]
+            } else {
+                match tool_bridge {
+                    ToolBridgeMode::Mcp => &[AttemptMode::Mcp],
+                    ToolBridgeMode::Xml => &[AttemptMode::Xml],
+                    ToolBridgeMode::Auto => &[AttemptMode::Mcp, AttemptMode::Xml],
                 }
-                buf
-            });
+            };
 
-            let mut parser = ClaudeStreamParser::default();
-            let mut lines = BufReader::new(stdout).lines();
+            for (idx, &mode) in modes.iter().enumerate() {
+                let has_fallback = idx + 1 < modes.len();
+                let attempt_res = run_claude_attempt(
+                    &program,
+                    &req,
+                    &effective_tools,
+                    mode,
+                    true,
+                    capture_grace,
+                    &tx,
+                    &mut emitted_output,
+                )
+                .await;
 
-            while let Ok(Some(line)) = lines.next_line().await {
-                match parser.parse_line(&line) {
-                    Ok(events) => {
-                        for event in events {
-                            if tx.send(Ok(event)).await.is_err() {
-                                let _ = child.kill().await;
-                                return;
+                match attempt_res {
+                    Ok(AttemptOutcome::Disconnected) => return,
+                    Ok(AttemptOutcome::Completed {
+                        deferred_end,
+                        saw_structured_output,
+                    }) => {
+                        if matches!(orig_output_format, OutputFormat::JsonSchema { .. })
+                            && !emitted_output
+                            && !saw_structured_output
+                        {
+                            debug!(
+                                backend = "claude",
+                                "claude --json-schema returned no structured output; retrying with prompt guidance"
+                            );
+                            match run_claude_attempt(
+                                &program,
+                                &req,
+                                &effective_tools,
+                                mode,
+                                false,
+                                capture_grace,
+                                &tx,
+                                &mut emitted_output,
+                            )
+                            .await
+                            {
+                                Ok(AttemptOutcome::Disconnected) => return,
+                                Ok(AttemptOutcome::Completed { deferred_end, .. }) => {
+                                    if let Some((usage, stop_reason)) = deferred_end {
+                                        let _ = tx.send(Ok(CanonicalEvent::Usage(usage))).await;
+                                        let _ = tx
+                                            .send(Ok(CanonicalEvent::Done { stop_reason }))
+                                            .await;
+                                    }
+                                    return;
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(Err(err)).await;
+                                    return;
+                                }
                             }
                         }
-                    }
-                    Err(err) => {
-                        let _ = tx.send(Err(err)).await;
-                        let _ = child.kill().await;
+
+                        if let Some((usage, stop_reason)) = deferred_end {
+                            let _ = tx.send(Ok(CanonicalEvent::Usage(usage))).await;
+                            let _ = tx.send(Ok(CanonicalEvent::Done { stop_reason })).await;
+                        }
                         return;
                     }
-                }
-            }
-
-            let status = child.wait().await.ok().and_then(|s| s.code());
-            let stderr_text = stderr_task.await.unwrap_or_default();
-
-            if !parser.saw_result() {
-                if status != Some(0) {
-                    let _ = tx
-                        .send(Err(BackendError::ProcessExited {
-                            backend: BackendId::Claude,
-                            status,
-                            stderr: stderr_text,
-                        }))
-                        .await;
-                } else {
-                    let _ = tx.send(Ok(CanonicalEvent::Usage(parser.usage()))).await;
-                    let _ = tx
-                        .send(Ok(CanonicalEvent::Done {
-                            stop_reason: StopReason::EndTurn,
-                        }))
-                        .await;
+                    Err(err) => {
+                        if has_fallback && !emitted_output {
+                            warn!(
+                                backend = "claude",
+                                error = %err,
+                                "MCP bridge attempt failed pre-flush; falling back to XML mode"
+                            );
+                            continue;
+                        }
+                        if matches!(orig_output_format, OutputFormat::JsonSchema { .. })
+                            && !emitted_output
+                        {
+                            debug!(
+                                backend = "claude",
+                                error = %err,
+                                "claude --json-schema attempt failed pre-flush; retrying with prompt guidance"
+                            );
+                            match run_claude_attempt(
+                                &program,
+                                &req,
+                                &effective_tools,
+                                mode,
+                                false,
+                                capture_grace,
+                                &tx,
+                                &mut emitted_output,
+                            )
+                            .await
+                            {
+                                Ok(AttemptOutcome::Disconnected) => return,
+                                Ok(AttemptOutcome::Completed { deferred_end, .. }) => {
+                                    if let Some((usage, stop_reason)) = deferred_end {
+                                        let _ = tx.send(Ok(CanonicalEvent::Usage(usage))).await;
+                                        let _ = tx
+                                            .send(Ok(CanonicalEvent::Done { stop_reason }))
+                                            .await;
+                                    }
+                                    return;
+                                }
+                                Err(retry_err) => {
+                                    let _ = tx.send(Err(retry_err)).await;
+                                    return;
+                                }
+                            }
+                        }
+                        let _ = tx.send(Err(err)).await;
+                        return;
+                    }
                 }
             }
         });
@@ -141,17 +272,321 @@ impl Backend for ClaudeCliBackend {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn run_claude_attempt(
+    program: &str,
+    base_req: &CanonicalRequest,
+    effective_tools: &[ToolDefinition],
+    mode: AttemptMode,
+    use_json_schema_flag: bool,
+    capture_grace: Duration,
+    tx: &mpsc::Sender<Result<CanonicalEvent, BackendError>>,
+    emitted_output: &mut bool,
+) -> Result<AttemptOutcome, BackendError> {
+    let mut req = base_req.clone();
+    let defer_end = matches!(base_req.output_format, OutputFormat::JsonSchema { .. })
+        && use_json_schema_flag;
+
+    match &base_req.output_format {
+        OutputFormat::Text => {}
+        OutputFormat::JsonObject => {
+            if let Some(guide) = build_json_output_prompt(&base_req.output_format) {
+                req.system = Some(append_system_section(req.system.as_deref(), &guide));
+            }
+        }
+        OutputFormat::JsonSchema { .. } if !use_json_schema_flag => {
+            req.output_format = OutputFormat::Text;
+            if let Some(guide) = build_json_output_prompt(&base_req.output_format) {
+                req.system = Some(append_system_section(req.system.as_deref(), &guide));
+            }
+        }
+        OutputFormat::JsonSchema { .. } => {}
+    }
+
+    let mut mcp_bridge: Option<McpBridge> = None;
+    let mut mcp_config_path = None;
+    let mut allowed_mcp_tools = Vec::new();
+    let mut xml_parser = if mode == AttemptMode::Xml {
+        let refs: Vec<&ToolDefinition> = effective_tools.iter().collect();
+        let xml_prompt = build_xml_tool_prompt(&refs, &req.tool_choice);
+        if !xml_prompt.is_empty() {
+            req.system = Some(append_system_section(req.system.as_deref(), &xml_prompt));
+        }
+        Some(XmlToolCallParser::new())
+    } else {
+        None
+    };
+
+    if mode == AttemptMode::Mcp {
+        if let Some(directive) = build_mcp_tool_choice_prompt(&req.tool_choice) {
+            req.system = Some(append_system_section(req.system.as_deref(), &directive));
+        }
+        let mut bridge = McpBridge::start(effective_tools.to_vec(), capture_grace).await?;
+        let path = bridge.write_claude_mcp_config()?;
+        allowed_mcp_tools = effective_tools
+            .iter()
+            .map(|t| format!("mcp__{MCP_SERVER_NAME}__{}", t.name))
+            .collect();
+        mcp_config_path = Some(path);
+        mcp_bridge = Some(bridge);
+    }
+
+    let prompt = render_prompt_with_system(&req, false);
+    let args = build_claude_args(
+        &req,
+        &prompt,
+        mcp_config_path.as_deref(),
+        &allowed_mcp_tools,
+    );
+
+    let mut child = Command::new(program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|source| BackendError::SpawnFailed {
+            backend: BackendId::Claude,
+            source,
+        })?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| BackendError::Protocol("claude stdout pipe unavailable".to_owned()))?;
+    let stderr = child.stderr.take();
+
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = String::new();
+        if let Some(err_stream) = stderr {
+            let mut lines = BufReader::new(err_stream).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                debug!(backend = "claude", stderr = %line, "claude stderr");
+                if buf.len() < 4096 {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(&line);
+                }
+            }
+        }
+        buf
+    });
+
+    let mut parser = ClaudeStreamParser::default();
+    let mut lines = BufReader::new(stdout).lines();
+    let mut deferred_end: Option<(Usage, StopReason)> = None;
+
+    let read_res: Result<Option<AttemptOutcome>, BackendError> = async {
+        loop {
+            let maybe_line = if let Some(bridge) = mcp_bridge.as_ref() {
+                tokio::select! {
+                    calls = bridge.wait_for_calls() => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        let drained = bridge.take_captured();
+                        let final_calls = if drained.is_empty() { calls } else { drained };
+                        if !emit_tool_calls(tx, &final_calls, parser.usage()).await {
+                            return Ok(Some(AttemptOutcome::Disconnected));
+                        }
+                        *emitted_output = true;
+                        return Ok(Some(AttemptOutcome::Completed {
+                            deferred_end: None,
+                            saw_structured_output: false,
+                        }));
+                    }
+                    line_res = lines.next_line() => line_res?,
+                }
+            } else {
+                lines.next_line().await?
+            };
+
+            let Some(line) = maybe_line else {
+                break;
+            };
+
+            let events = parser.parse_line(&line)?;
+            for event in events {
+                match event {
+                    CanonicalEvent::TextDelta(text) => {
+                        if let Some(xp) = xml_parser.as_mut() {
+                            for ev in xp.push(&text)? {
+                                if matches!(
+                                    ev,
+                                    CanonicalEvent::TextDelta(_)
+                                        | CanonicalEvent::ToolCallStart { .. }
+                                ) {
+                                    *emitted_output = true;
+                                }
+                                if tx.send(Ok(ev)).await.is_err() {
+                                    let _ = child.kill().await;
+                                    return Ok(Some(AttemptOutcome::Disconnected));
+                                }
+                            }
+                        } else {
+                            *emitted_output = true;
+                            if tx.send(Ok(CanonicalEvent::TextDelta(text))).await.is_err() {
+                                let _ = child.kill().await;
+                                return Ok(Some(AttemptOutcome::Disconnected));
+                            }
+                        }
+                    }
+                    CanonicalEvent::Usage(u) => {
+                        if !defer_end && tx.send(Ok(CanonicalEvent::Usage(u))).await.is_err() {
+                            let _ = child.kill().await;
+                            return Ok(Some(AttemptOutcome::Disconnected));
+                        }
+                    }
+                    CanonicalEvent::Done { mut stop_reason } => {
+                        if let Some(bridge) = mcp_bridge.as_ref() {
+                            let captured = bridge.take_captured();
+                            if !captured.is_empty() {
+                                let _ = child.kill().await;
+                                let _ = child.wait().await;
+                                if !emit_tool_calls(tx, &captured, parser.usage()).await {
+                                    return Ok(Some(AttemptOutcome::Disconnected));
+                                }
+                                *emitted_output = true;
+                                return Ok(Some(AttemptOutcome::Completed {
+                                    deferred_end: None,
+                                    saw_structured_output: false,
+                                }));
+                            }
+                        }
+                        if let Some(xp) = xml_parser.as_mut() {
+                            for ev in xp.finish()? {
+                                if matches!(
+                                    ev,
+                                    CanonicalEvent::TextDelta(_)
+                                        | CanonicalEvent::ToolCallStart { .. }
+                                ) {
+                                    *emitted_output = true;
+                                }
+                                if tx.send(Ok(ev)).await.is_err() {
+                                    let _ = child.kill().await;
+                                    return Ok(Some(AttemptOutcome::Disconnected));
+                                }
+                            }
+                            if xp.emitted_tool_calls() > 0 && stop_reason == StopReason::EndTurn {
+                                stop_reason = StopReason::ToolUse;
+                            }
+                        }
+                        if defer_end {
+                            deferred_end = Some((parser.usage(), stop_reason));
+                        } else if tx
+                            .send(Ok(CanonicalEvent::Done { stop_reason }))
+                            .await
+                            .is_err()
+                        {
+                            let _ = child.kill().await;
+                            return Ok(Some(AttemptOutcome::Disconnected));
+                        }
+                    }
+                    other => {
+                        if matches!(other, CanonicalEvent::ToolCallStart { .. }) {
+                            *emitted_output = true;
+                        }
+                        if tx.send(Ok(other)).await.is_err() {
+                            let _ = child.kill().await;
+                            return Ok(Some(AttemptOutcome::Disconnected));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+    .await;
+
+    match read_res {
+        Ok(Some(outcome)) => return Ok(outcome),
+        Ok(None) => {}
+        Err(err) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(err);
+        }
+    }
+
+    if let Some(bridge) = mcp_bridge.as_ref() {
+        let captured = bridge.take_captured();
+        if !captured.is_empty() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if !emit_tool_calls(tx, &captured, parser.usage()).await {
+                return Ok(AttemptOutcome::Disconnected);
+            }
+            *emitted_output = true;
+            return Ok(AttemptOutcome::Completed {
+                deferred_end: None,
+                saw_structured_output: false,
+            });
+        }
+    }
+
+    let status = child.wait().await.ok().and_then(|s| s.code());
+    let stderr_text = stderr_task.await.unwrap_or_default();
+
+    if !parser.saw_result() {
+        if status != Some(0) {
+            return Err(BackendError::ProcessExited {
+                backend: BackendId::Claude,
+                status,
+                stderr: stderr_text,
+            });
+        }
+
+        let mut stop_reason = StopReason::EndTurn;
+        if let Some(xp) = xml_parser.as_mut() {
+            for ev in xp.finish()? {
+                if matches!(
+                    ev,
+                    CanonicalEvent::TextDelta(_) | CanonicalEvent::ToolCallStart { .. }
+                ) {
+                    *emitted_output = true;
+                }
+                if tx.send(Ok(ev)).await.is_err() {
+                    return Ok(AttemptOutcome::Disconnected);
+                }
+            }
+            if xp.emitted_tool_calls() > 0 {
+                stop_reason = StopReason::ToolUse;
+            }
+        }
+
+        if defer_end {
+            deferred_end = Some((parser.usage(), stop_reason));
+        } else {
+            let _ = tx.send(Ok(CanonicalEvent::Usage(parser.usage()))).await;
+            let _ = tx.send(Ok(CanonicalEvent::Done { stop_reason })).await;
+        }
+    }
+
+    Ok(AttemptOutcome::Completed {
+        deferred_end,
+        saw_structured_output: parser.saw_structured_output(),
+    })
+}
+
 /// Stateful parser for `claude --output-format stream-json --include-partial-messages` NDJSON.
 #[derive(Debug, Default)]
 pub struct ClaudeStreamParser {
     saw_stream_delta: bool,
+    saw_assistant_text: bool,
+    saw_structured_output: bool,
     saw_result: bool,
+    structured_output_fallback: Option<Value>,
     usage: Usage,
 }
 
 impl ClaudeStreamParser {
     pub fn saw_result(&self) -> bool {
         self.saw_result
+    }
+
+    pub fn saw_structured_output(&self) -> bool {
+        self.saw_structured_output
     }
 
     pub fn usage(&self) -> Usage {
@@ -180,7 +615,10 @@ impl ClaudeStreamParser {
         let Some(event) = val.get("event") else {
             return Vec::new();
         };
-        if let Some(u) = event.get("usage").or_else(|| event.get("message").and_then(|m| m.get("usage"))) {
+        if let Some(u) = event
+            .get("usage")
+            .or_else(|| event.get("message").and_then(|m| m.get("usage")))
+        {
             self.merge_usage(u);
         }
         if event.get("type").and_then(Value::as_str) == Some("content_block_delta")
@@ -199,9 +637,6 @@ impl ClaudeStreamParser {
         if let Some(u) = val.get("message").and_then(|m| m.get("usage")) {
             self.merge_usage(u);
         }
-        if self.saw_stream_delta {
-            return Vec::new();
-        }
         let mut events = Vec::new();
         if let Some(blocks) = val
             .get("message")
@@ -209,11 +644,24 @@ impl ClaudeStreamParser {
             .and_then(Value::as_array)
         {
             for block in blocks {
-                if block.get("type").and_then(Value::as_str) == Some("text")
-                    && let Some(text) = block.get("text").and_then(Value::as_str)
-                    && !text.is_empty()
-                {
-                    events.push(CanonicalEvent::TextDelta(text.to_owned()));
+                match block.get("type").and_then(Value::as_str) {
+                    Some("tool_use")
+                        if block.get("name").and_then(Value::as_str)
+                            == Some("StructuredOutput") =>
+                    {
+                        if let Some(input) = block.get("input") {
+                            self.structured_output_fallback = Some(input.clone());
+                        }
+                    }
+                    Some("text") if !self.saw_stream_delta => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            self.saw_assistant_text = true;
+                            events.push(CanonicalEvent::TextDelta(text.to_owned()));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -234,16 +682,36 @@ impl ClaudeStreamParser {
                 .unwrap_or_else(|| "claude CLI reported an error".to_owned());
             return Err(BackendError::Protocol(msg));
         }
+
+        let mut events = Vec::new();
+        let structured_value = val
+            .get("structured_output")
+            .filter(|v| !v.is_null())
+            .or(self.structured_output_fallback.as_ref());
+        let has_structured = structured_value.is_some();
+
+        if let Some(so) = structured_value
+            && !self.saw_stream_delta
+            && !self.saw_assistant_text
+            && !self.saw_structured_output
+        {
+            let serialized = serde_json::to_string(so).map_err(|e| {
+                BackendError::Protocol(format!("failed serializing structured_output: {e}"))
+            })?;
+            self.saw_structured_output = true;
+            events.push(CanonicalEvent::TextDelta(serialized));
+        }
+
         let stop_reason = match val.get("stop_reason").and_then(Value::as_str) {
             Some("max_tokens") => StopReason::MaxTokens,
             Some("stop_sequence") => StopReason::StopSequence,
+            Some("tool_use") if has_structured => StopReason::EndTurn,
             Some("tool_use") => StopReason::ToolUse,
             _ => StopReason::EndTurn,
         };
-        Ok(vec![
-            CanonicalEvent::Usage(self.usage),
-            CanonicalEvent::Done { stop_reason },
-        ])
+        events.push(CanonicalEvent::Usage(self.usage));
+        events.push(CanonicalEvent::Done { stop_reason });
+        Ok(events)
     }
 
     fn merge_usage(&mut self, u: &Value) {

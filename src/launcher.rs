@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::backend::AnyBackend;
-use crate::domain::{BackendError, BackendId};
+use crate::domain::{BackendError, BackendId, ToolBridgeMode};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
 use crate::proxy::mitm::serve_mitm;
 use crate::proxy::router::build_router;
@@ -35,6 +35,7 @@ pub enum LauncherError {
 #[derive(Debug, Clone)]
 pub struct ExecOptions {
     pub backend: BackendId,
+    pub tool_bridge: ToolBridgeMode,
     pub vscode_lm_url: String,
     pub mitm_only: bool,
     pub command: Vec<String>,
@@ -43,6 +44,7 @@ pub struct ExecOptions {
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
     pub backend: BackendId,
+    pub tool_bridge: ToolBridgeMode,
     pub bind: String,
     pub mitm_bind: String,
     pub ca_dir: Option<PathBuf>,
@@ -98,7 +100,11 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     let ca = Arc::new(CertificateAuthority::generate()?);
     let bundle = ca.write_bundle(temp_dir.path())?;
 
-    let backend = Arc::new(AnyBackend::new(opts.backend, opts.vscode_lm_url)?);
+    let backend = Arc::new(AnyBackend::new(
+        opts.backend,
+        opts.vscode_lm_url,
+        opts.tool_bridge,
+    )?);
     let router = build_router(backend, opts.backend);
 
     let http_listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -112,6 +118,7 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
 
     info!(
         backend = %opts.backend,
+        tool_bridge = %opts.tool_bridge,
         http_port,
         mitm_port,
         mitm_only = opts.mitm_only,
@@ -163,7 +170,11 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
     let ca = Arc::new(CertificateAuthority::generate()?);
     let bundle = ca.write_bundle(&ca_dir)?;
 
-    let backend = Arc::new(AnyBackend::new(opts.backend, opts.vscode_lm_url)?);
+    let backend = Arc::new(AnyBackend::new(
+        opts.backend,
+        opts.vscode_lm_url,
+        opts.tool_bridge,
+    )?);
     let router = build_router(backend, opts.backend);
 
     let http_listener = TcpListener::bind(&opts.bind).await?;
@@ -171,7 +182,13 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
     let http_addr = http_listener.local_addr()?;
     let mitm_addr = mitm_listener.local_addr()?;
 
-    print_serve_instructions(opts.backend, http_addr.port(), mitm_addr.port(), &bundle);
+    print_serve_instructions(
+        opts.backend,
+        opts.tool_bridge,
+        http_addr.port(),
+        mitm_addr.port(),
+        &bundle,
+    );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let http_task = spawn_http_server(http_listener, router.clone(), shutdown_rx.clone());
@@ -212,13 +229,14 @@ fn spawn_http_server(
 
 fn print_serve_instructions(
     backend: BackendId,
+    tool_bridge: ToolBridgeMode,
     http_port: u16,
     mitm_port: u16,
     bundle: &CaBundlePaths,
 ) {
     let ca_pem = bundle.ca_pem_path.display();
     let merged = bundle.merged_bundle_path.display();
-    eprintln!("subrun serve listening (backend={backend})");
+    eprintln!("subrun serve listening (backend={backend}, tool_bridge={tool_bridge})");
     eprintln!("  HTTP facade : http://127.0.0.1:{http_port}");
     eprintln!("  MITM proxy  : http://127.0.0.1:{mitm_port}");
     eprintln!("  CA cert     : {ca_pem}");

@@ -9,7 +9,10 @@ use tokio::sync::mpsc;
 use crate::backend::acp::{AcpBackend, AcpConfig};
 use crate::backend::claude_cli::ClaudeCliBackend;
 use crate::backend::vscode_lm::VscodeLmBackend;
-use crate::domain::{BackendError, BackendId, CanonicalEvent, CanonicalRequest, CanonicalRole};
+use crate::domain::{
+    BackendError, BackendId, CanonicalEvent, CanonicalRequest, CanonicalRole, StopReason,
+    ToolBridgeMode, ToolCall, ToolChoice, Usage,
+};
 
 /// Common backend interface returning a stream of canonical response events.
 pub trait Backend: Send + Sync {
@@ -28,12 +31,24 @@ pub enum AnyBackend {
 }
 
 impl AnyBackend {
-    pub fn new(backend: BackendId, vscode_lm_url: String) -> Result<Self, BackendError> {
+    pub fn new(
+        backend: BackendId,
+        vscode_lm_url: String,
+        tool_bridge: ToolBridgeMode,
+    ) -> Result<Self, BackendError> {
         match backend {
-            BackendId::Claude => Ok(Self::Claude(ClaudeCliBackend::default())),
-            BackendId::Copilot => Ok(Self::Acp(AcpBackend::new(AcpConfig::copilot()))),
-            BackendId::Agy => Ok(Self::Acp(AcpBackend::new(AcpConfig::agy()))),
-            BackendId::VscodeLm => Ok(Self::VscodeLm(VscodeLmBackend::new(vscode_lm_url)?)),
+            BackendId::Claude => Ok(Self::Claude(
+                ClaudeCliBackend::default().with_tool_bridge(tool_bridge),
+            )),
+            BackendId::Copilot => Ok(Self::Acp(AcpBackend::new(
+                AcpConfig::copilot().with_tool_bridge(tool_bridge),
+            ))),
+            BackendId::Agy => Ok(Self::Acp(AcpBackend::new(
+                AcpConfig::agy().with_tool_bridge(tool_bridge),
+            ))),
+            BackendId::VscodeLm => Ok(Self::VscodeLm(
+                VscodeLmBackend::new(vscode_lm_url)?.with_tool_bridge(tool_bridge),
+            )),
         }
     }
 }
@@ -68,6 +83,8 @@ pub fn render_prompt_with_system(req: &CanonicalRequest, include_system: bool) -
     if system.is_none()
         && req.messages.len() == 1
         && req.messages[0].role == CanonicalRole::User
+        && req.messages[0].tool_calls.is_empty()
+        && req.messages[0].tool_result.is_none()
     {
         return req.messages[0].content.clone();
     }
@@ -77,7 +94,104 @@ pub fn render_prompt_with_system(req: &CanonicalRequest, include_system: bool) -
         sections.push(format!("System:\n{sys}"));
     }
     for msg in &req.messages {
-        sections.push(format!("{}:\n{}", msg.role.label(), msg.content));
+        let mut parts = Vec::new();
+        if !msg.content.is_empty() {
+            parts.push(msg.content.clone());
+        }
+        for tc in &msg.tool_calls {
+            let args = serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".to_owned());
+            parts.push(format!("[Tool call id={} name={}] {}", tc.id, tc.name, args));
+        }
+        if let Some(tr) = &msg.tool_result {
+            let err_flag = if tr.is_error { " error=true" } else { "" };
+            parts.push(format!(
+                "[Tool result id={}{err_flag}] {}",
+                tr.tool_call_id, tr.content
+            ));
+        }
+        sections.push(format!("{}:\n{}", msg.role.label(), parts.join("\n")));
     }
     sections.join("\n\n")
+}
+
+/// Emits canonical tool-call events with monotonic indices followed by `Usage` and `Done(ToolUse)`.
+pub(crate) async fn emit_tool_calls(
+    tx: &mpsc::Sender<Result<CanonicalEvent, BackendError>>,
+    calls: &[ToolCall],
+    usage: Usage,
+) -> bool {
+    for (index, call) in calls.iter().enumerate() {
+        let arguments_json =
+            serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_owned());
+        if tx
+            .send(Ok(CanonicalEvent::ToolCallStart {
+                index,
+                id: call.id.clone(),
+                name: call.name.clone(),
+            }))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        if tx
+            .send(Ok(CanonicalEvent::ToolCallDelta {
+                index,
+                arguments_json,
+            }))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        if tx
+            .send(Ok(CanonicalEvent::ToolCallEnd { index }))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    if tx.send(Ok(CanonicalEvent::Usage(usage))).await.is_err() {
+        return false;
+    }
+    tx.send(Ok(CanonicalEvent::Done {
+        stop_reason: StopReason::ToolUse,
+    }))
+    .await
+    .is_ok()
+}
+
+pub(crate) fn build_mcp_tool_choice_prompt(choice: &ToolChoice) -> Option<String> {
+    match choice {
+        ToolChoice::Required => Some(
+            "You MUST invoke at least one advertised `subrun_tools` MCP tool for this request. \
+             Do NOT answer with prose alone."
+                .to_owned(),
+        ),
+        ToolChoice::Tool(name) => Some(format!(
+            "You MUST invoke the advertised `subrun_tools` MCP tool \"{name}\" for this request. \
+             Do NOT answer with prose alone."
+        )),
+        ToolChoice::Auto | ToolChoice::None => None,
+    }
+}
+
+pub(crate) fn append_section(base: &mut String, section: &str) {
+    if section.trim().is_empty() {
+        return;
+    }
+    if !base.is_empty() {
+        base.push_str("\n\n");
+    }
+    base.push_str(section);
+}
+
+pub(crate) fn append_system_section(existing: Option<&str>, section: &str) -> String {
+    let mut out = existing
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("")
+        .to_owned();
+    append_section(&mut out, section);
+    out
 }

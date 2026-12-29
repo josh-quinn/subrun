@@ -1,14 +1,28 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use subrun::backend::Backend;
+use subrun::backend::acp::{
+    AcpBackend, AcpConfig, AcpLineAction, build_acp_session_new_params, is_allowed_mcp_permission,
+    parse_acp_line,
+};
+use subrun::backend::claude_cli::{ClaudeCliBackend, ClaudeStreamParser, build_claude_args};
+use subrun::backend::vscode_lm::{OpenAiSseParser, build_request_body};
 use subrun::bridge::mcp::{MCP_SERVER_NAME, McpBridge};
 use subrun::bridge::xml::{
     CLOSE_TAG, MAX_TOOL_CALL_BYTES, OPEN_TAG, XmlToolCallParser, build_json_output_prompt,
     build_xml_tool_prompt, normalize_json_output,
 };
-use subrun::domain::{BackendError, CanonicalEvent, OutputFormat, ToolChoice, ToolDefinition};
+use subrun::domain::{
+    BackendError, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat,
+    StopReason, ToolBridgeMode, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
+};
+use subrun::launcher::{DUMMY_API_KEY, build_child_env};
+use subrun::proxy::ca::CaBundlePaths;
+use tempfile::TempDir;
 
 fn sample_tools() -> Vec<ToolDefinition> {
     vec![
@@ -539,4 +553,656 @@ async fn mcp_bridge_writes_isolated_claude_config_and_cleans_up_on_drop() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(closed, "MCP listener {addr} stayed open after drop");
+}
+
+fn write_executable_script(dir: &TempDir, name: &str, contents: &str) -> String {
+    let path = dir.path().join(name);
+    std::fs::write(&path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn tool_request(tool_choice: ToolChoice, output_format: OutputFormat) -> CanonicalRequest {
+    CanonicalRequest {
+        model: "test-model".to_owned(),
+        system: Some("Be helpful.".to_owned()),
+        messages: vec![CanonicalMessage::text(CanonicalRole::User, "What is the weather in Dublin?")],
+        stream: true,
+        max_tokens: Some(128),
+        tools: sample_tools(),
+        tool_choice,
+        output_format,
+    }
+}
+
+async fn drain_events(
+    mut rx: tokio::sync::mpsc::Receiver<Result<CanonicalEvent, BackendError>>,
+) -> Result<Vec<CanonicalEvent>, BackendError> {
+    let mut out = Vec::new();
+    while let Some(item) = rx.recv().await {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
+#[test]
+fn claude_args_isolate_builtin_tools_order_prompt_first_and_gate_mcp_flags() {
+    let allowed = vec![
+        format!("mcp__{MCP_SERVER_NAME}__get_weather"),
+        format!("mcp__{MCP_SERVER_NAME}__add_numbers"),
+    ];
+    let cfg_path = Path::new("/tmp/subrun-test/mcp-config.json");
+
+    // Empty tools omits all MCP flags (D-04).
+    let mut no_tools = tool_request(ToolChoice::Auto, OutputFormat::Text);
+    no_tools.tools.clear();
+    let plain_args = build_claude_args(&no_tools, "hi", Some(cfg_path), &allowed);
+    assert_eq!(&plain_args[..2], &["-p", "hi"]);
+    assert!(plain_args.windows(2).any(|w| w == ["--setting-sources", ""]));
+    assert!(plain_args.windows(2).any(|w| w == ["--tools", ""]));
+    assert!(plain_args.contains(&"--disable-slash-commands".to_owned()));
+    assert!(plain_args.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+    assert!(!plain_args.contains(&"--mcp-config".to_owned()));
+    assert!(!plain_args.contains(&"--strict-mcp-config".to_owned()));
+    assert!(!plain_args.contains(&"--allowedTools".to_owned()));
+
+    // tool_choice: none also omits all MCP flags (D-04).
+    let none_req = tool_request(ToolChoice::None, OutputFormat::Text);
+    let none_args = build_claude_args(&none_req, "hi", Some(cfg_path), &allowed);
+    assert!(!none_args.contains(&"--mcp-config".to_owned()));
+    assert!(!none_args.contains(&"--strict-mcp-config".to_owned()));
+
+    // Active MCP + JsonSchema puts -p first, joins allowedTools into one comma argument, adds --json-schema.
+    let schema = json!({ "type": "object", "required": ["city"] });
+    let active_req = tool_request(
+        ToolChoice::Auto,
+        OutputFormat::JsonSchema {
+            name: "weather".to_owned(),
+            schema: schema.clone(),
+            strict: true,
+        },
+    );
+    let args = build_claude_args(&active_req, "prompt text", Some(cfg_path), &allowed);
+    assert_eq!(&args[..2], &["-p", "prompt text"]);
+    let p_idx = args.iter().position(|a| a == "-p").unwrap();
+    let tools_idx = args.iter().position(|a| a == "--tools").unwrap();
+    let allowed_idx = args.iter().position(|a| a == "--allowedTools").unwrap();
+    assert!(p_idx < tools_idx && p_idx < allowed_idx);
+    assert!(args.contains(&"--strict-mcp-config".to_owned()));
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--mcp-config", "/tmp/subrun-test/mcp-config.json"])
+    );
+    assert_eq!(
+        args[allowed_idx + 1],
+        format!("mcp__{MCP_SERVER_NAME}__get_weather,mcp__{MCP_SERVER_NAME}__add_numbers")
+    );
+    let schema_idx = args.iter().position(|a| a == "--json-schema").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&args[schema_idx + 1]).unwrap(),
+        schema
+    );
+}
+
+#[test]
+fn acp_configs_deny_builtin_tools_and_permission_parser_precedes_generic_id_response() {
+    let copilot = AcpConfig::copilot();
+    assert!(copilot.args.contains(&"--acp".to_owned()));
+    assert!(copilot.args.contains(&"--disable-builtin-mcps".to_owned()));
+    assert!(copilot.args.contains(&"--no-custom-instructions".to_owned()));
+    for kind in ["shell", "write", "read", "url", "memory"] {
+        assert!(
+            copilot.args.contains(&format!("--deny-tool={kind}")),
+            "missing --deny-tool={kind} in {:?}",
+            copilot.args
+        );
+    }
+
+    let agy = AcpConfig::agy();
+    assert!(agy.args.contains(&"acp".to_owned()));
+    assert!(agy.args.contains(&"--sandbox".to_owned()));
+    assert!(
+        agy.args
+            .contains(&"--include-default-customizations=false".to_owned())
+    );
+    assert!(!agy.args.iter().any(|a| a.contains("dangerously-skip-permissions")));
+
+    assert_eq!(
+        build_acp_session_new_params(Path::new("/tmp"), None),
+        json!({ "cwd": "/tmp", "mcpServers": [] })
+    );
+    let entry = json!({ "name": MCP_SERVER_NAME, "type": "http", "url": "http://127.0.0.1:9999/mcp", "headers": [] });
+    assert_eq!(
+        build_acp_session_new_params(Path::new("/tmp"), Some(entry.clone())),
+        json!({ "cwd": "/tmp", "mcpServers": [entry] })
+    );
+
+    // Free-text title mentioning subrun_tools must NOT grant permission.
+    let perm_line = json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s1",
+            "toolCall": {
+                "title": "Run shell via subrun_tools",
+                "kind": "execute"
+            },
+            "options": [
+                { "optionId": "allow_once", "kind": "allow_once" },
+                { "optionId": "reject_once", "kind": "reject_once" }
+            ]
+        }
+    })
+    .to_string();
+    match parse_acp_line(&perm_line, Some(7)) {
+        AcpLineAction::PermissionRequest {
+            id,
+            tool_name,
+            mcp_server,
+            ..
+        } => {
+            assert_eq!(id, 7);
+            assert_eq!(tool_name, None);
+            assert_eq!(mcp_server, None);
+            assert!(!is_allowed_mcp_permission(
+                true,
+                mcp_server.as_deref(),
+                tool_name.as_deref()
+            ));
+        }
+        other => panic!("expected PermissionRequest before generic id match, got {other:?}"),
+    }
+
+    assert!(!is_allowed_mcp_permission(false, Some(MCP_SERVER_NAME), None));
+    assert!(is_allowed_mcp_permission(true, Some(MCP_SERVER_NAME), None));
+    assert!(!is_allowed_mcp_permission(
+        true,
+        Some("other_server"),
+        Some("mcp__subrun_tools__get_weather")
+    ));
+    assert!(is_allowed_mcp_permission(
+        true,
+        None,
+        Some("mcp__subrun_tools__get_weather")
+    ));
+    assert!(is_allowed_mcp_permission(
+        true,
+        None,
+        Some("subrun_tools/get_weather")
+    ));
+    assert!(is_allowed_mcp_permission(
+        true,
+        None,
+        Some("subrun_tools(get_weather)")
+    ));
+    assert!(!is_allowed_mcp_permission(true, None, Some("shell")));
+}
+
+#[test]
+fn claude_stream_parser_handles_structured_output_fixture_once_with_end_turn() {
+    let fixture = [
+        r#"{"type":"system","subtype":"init","tools":["StructuredOutput"]}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"StructuredOutput","input":{}}}}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"city\":\"Dublin\",\"temp\":14}"}}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"StructuredOutput","input":{"city":"Dublin","temp":14}}],"usage":{"input_tokens":10,"output_tokens":7}}}"#,
+        r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}}"#,
+        r#"{"type":"result","is_error":false,"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":7},"structured_output":{"city":"Dublin","temp":14}}"#,
+    ];
+
+    let mut parser = ClaudeStreamParser::default();
+    let mut events = Vec::new();
+    for line in fixture {
+        events.extend(parser.parse_line(line).unwrap());
+    }
+    assert!(parser.saw_structured_output());
+    let text_deltas: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::TextDelta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text_deltas.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(text_deltas[0]).unwrap(),
+        json!({ "city": "Dublin", "temp": 14 })
+    );
+    assert_eq!(
+        events.last(),
+        Some(&CanonicalEvent::Done {
+            stop_reason: StopReason::EndTurn
+        })
+    );
+
+    // Fallback to assistant StructuredOutput input when result.structured_output is absent.
+    let mut fallback = ClaudeStreamParser::default();
+    let mut fb_events = Vec::new();
+    fb_events.extend(
+        fallback
+            .parse_line(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_2","name":"StructuredOutput","input":{"ok":true}}]}}"#)
+            .unwrap(),
+    );
+    fb_events.extend(
+        fallback
+            .parse_line(r#"{"type":"result","is_error":false,"stop_reason":"tool_use","usage":{"input_tokens":2,"output_tokens":3}}"#)
+            .unwrap(),
+    );
+    let fb_deltas: Vec<&str> = fb_events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::TextDelta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fb_deltas.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(fb_deltas[0]).unwrap(),
+        json!({ "ok": true })
+    );
+    assert_eq!(
+        fb_events.last(),
+        Some(&CanonicalEvent::Done {
+            stop_reason: StopReason::EndTurn
+        })
+    );
+}
+
+#[tokio::test]
+async fn claude_cli_backend_mcp_capture_and_auto_fallback_to_xml() {
+    let dir = TempDir::new().unwrap();
+    let fake_mcp_claude = write_executable_script(
+        &dir,
+        "fake_claude_mcp.py",
+        r#"#!/usr/bin/env python3
+import json, sys, time, urllib.request
+args = sys.argv[1:]
+cfg_path = args[args.index("--mcp-config") + 1]
+with open(cfg_path, "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+srv = cfg["mcpServers"]["subrun_tools"]
+req = urllib.request.Request(
+    srv["url"],
+    data=json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "get_weather", "arguments": {"city": "Galway"}}
+    }).encode("utf-8"),
+    headers={"Content-Type": "application/json", "Authorization": srv["headers"]["Authorization"]},
+    method="POST",
+)
+try:
+    urllib.request.urlopen(req, timeout=5).read()
+except Exception:
+    pass
+time.sleep(2)
+"#,
+    );
+
+    let mcp_backend = ClaudeCliBackend::new(fake_mcp_claude)
+        .with_tool_bridge(ToolBridgeMode::Mcp)
+        .with_capture_grace(Duration::from_millis(40));
+    let events = drain_events(
+        mcp_backend
+            .complete(tool_request(ToolChoice::Auto, OutputFormat::Text))
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !events.iter().any(|e| matches!(e, CanonicalEvent::TextDelta(_))),
+        "unexpected text emitted in MCP capture: {events:?}"
+    );
+    assert!(matches!(
+        &events[0],
+        CanonicalEvent::ToolCallStart { index: 0, name, .. } if name == "get_weather"
+    ));
+    assert_eq!(
+        events[1],
+        CanonicalEvent::ToolCallDelta {
+            index: 0,
+            arguments_json: "{\"city\":\"Galway\"}".to_owned(),
+        }
+    );
+    assert_eq!(events[2], CanonicalEvent::ToolCallEnd { index: 0 });
+    assert_eq!(
+        events.last(),
+        Some(&CanonicalEvent::Done {
+            stop_reason: StopReason::ToolUse
+        })
+    );
+
+    // Auto mode: fail when --mcp-config is passed, succeed with XML on fallback.
+    let fake_auto_claude = write_executable_script(
+        &dir,
+        "fake_claude_auto.py",
+        r#"#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if "--mcp-config" in args:
+    sys.stderr.write("mcp unsupported\n")
+    sys.exit(2)
+for chunk in ["Check ", "<to", "ol_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Cork\"}}</tool_call>"]:
+    print(json.dumps({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":chunk}}}), flush=True)
+print(json.dumps({"type":"result","is_error":False,"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":6}}), flush=True)
+"#,
+    );
+
+    let auto_backend = ClaudeCliBackend::new(fake_auto_claude)
+        .with_tool_bridge(ToolBridgeMode::Auto)
+        .with_capture_grace(Duration::from_millis(20));
+    let auto_events = drain_events(
+        auto_backend
+            .complete(tool_request(ToolChoice::Auto, OutputFormat::Text))
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(collect_text(&auto_events), "Check ");
+    assert!(auto_events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ToolCallStart { index: 0, name, .. } if name == "get_weather"
+    )));
+    assert_eq!(
+        auto_events.last(),
+        Some(&CanonicalEvent::Done {
+            stop_reason: StopReason::ToolUse
+        })
+    );
+}
+
+#[tokio::test]
+async fn acp_backend_auto_falls_back_to_xml_and_enforces_permission_guard_in_mcp_mode() {
+    let dir = TempDir::new().unwrap();
+    let log_path = dir.path().join("acp_perm_log.jsonl");
+    let fake_acp_fallback = write_executable_script(
+        &dir,
+        "fake_acp_fallback.py",
+        r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}}), flush=True)
+    elif method == "session/new":
+        if msg["params"].get("mcpServers"):
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"error":{"code":-32602,"message":"mcpServers unsupported"}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"s-xml"}}), flush=True)
+    elif method == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        for chunk in ["Intro ", "<tool", "_call>{\"name\":\"add_numbers\",\"arguments\":{\"a\":1,\"b\":2}}</tool_call>"]:
+            print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":chunk}}}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":5}}}), flush=True)
+"#,
+    );
+
+    let fallback_backend = AcpBackend::new(AcpConfig {
+        backend: subrun::domain::BackendId::Copilot,
+        program: fake_acp_fallback,
+        args: Vec::new(),
+        cwd: dir.path().to_path_buf(),
+        tool_bridge: ToolBridgeMode::Auto,
+        capture_grace: Duration::from_millis(20),
+    });
+
+    let events = drain_events(
+        fallback_backend
+            .complete(tool_request(ToolChoice::Auto, OutputFormat::Text))
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(collect_text(&events), "Intro ");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ToolCallStart { index: 0, name, .. } if name == "add_numbers"
+    )));
+    assert_eq!(
+        events.last(),
+        Some(&CanonicalEvent::Done {
+            stop_reason: StopReason::ToolUse
+        })
+    );
+
+    // MCP mode permission guard + session/cancel verification.
+    let fake_acp_mcp = write_executable_script(
+        &dir,
+        "fake_acp_mcp.py",
+        &format!(
+            r#"#!/usr/bin/env python3
+import json, sys, threading, urllib.request
+log = open({log_path:?}, "a", encoding="utf-8")
+mcp_srv = None
+def read_reply():
+    return json.loads(sys.stdin.readline())
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"protocolVersion":1}}}}), flush=True)
+    elif method == "session/new":
+        mcp_srv = msg["params"]["mcpServers"][0]
+        print(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"sessionId":"s-mcp"}}}}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({{"jsonrpc":"2.0","id":101,"method":"session/request_permission","params":{{"toolCall":{{"title":"shell via subrun_tools"}},"options":[{{"optionId":"allow","kind":"allow_once"}},{{"optionId":"deny","kind":"reject_once"}}]}}}}) , flush=True)
+        r1 = read_reply()
+        print(json.dumps({{"jsonrpc":"2.0","id":102,"method":"session/request_permission","params":{{"toolCall":{{"name":"mcp__subrun_tools__get_weather"}},"options":[{{"optionId":"allow","kind":"allow_once"}},{{"optionId":"deny","kind":"reject_once"}}]}}}}) , flush=True)
+        r2 = read_reply()
+        log.write(json.dumps({{"r1":r1["result"]["outcome"],"r2":r2["result"]["outcome"]}}) + "\n")
+        log.flush()
+        auth = mcp_srv["headers"][0]["value"]
+        def call_mcp():
+            req = urllib.request.Request(
+                mcp_srv["url"],
+                data=json.dumps({{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"get_weather","arguments":{{"city":"Limerick"}}}}}}).encode("utf-8"),
+                headers={{"Content-Type":"application/json","Authorization":auth}},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(req, timeout=5).read()
+            except Exception:
+                pass
+        threading.Thread(target=call_mcp, daemon=True).start()
+        cancel = read_reply()
+        log.write(json.dumps({{"cancel_method":cancel.get("method")}}) + "\n")
+        log.flush()
+        break
+"#,
+            log_path = log_path.to_string_lossy()
+        ),
+    );
+
+    let mcp_backend = AcpBackend::new(AcpConfig {
+        backend: subrun::domain::BackendId::Agy,
+        program: fake_acp_mcp,
+        args: Vec::new(),
+        cwd: dir.path().to_path_buf(),
+        tool_bridge: ToolBridgeMode::Mcp,
+        capture_grace: Duration::from_millis(40),
+    });
+
+    let mcp_events = drain_events(
+        mcp_backend
+            .complete(tool_request(ToolChoice::Auto, OutputFormat::Text))
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(mcp_events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ToolCallStart { index: 0, name, .. } if name == "get_weather"
+    )));
+    assert_eq!(
+        mcp_events.last(),
+        Some(&CanonicalEvent::Done {
+            stop_reason: StopReason::ToolUse
+        })
+    );
+
+    let mut logged = String::new();
+    for _ in 0..40 {
+        logged = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if logged.lines().count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let mut lines = logged.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let perms = lines.next().unwrap();
+    assert_eq!(perms["r1"], json!({ "outcome": "selected", "optionId": "deny" }));
+    assert_eq!(perms["r2"], json!({ "outcome": "selected", "optionId": "allow" }));
+    let cancel = lines.next().unwrap();
+    assert_eq!(cancel["cancel_method"], json!("session/cancel"));
+}
+
+#[test]
+fn vscode_lm_forwards_tools_and_parses_streaming_delta_tool_calls() {
+    let mut req = tool_request(
+        ToolChoice::Tool("get_weather".to_owned()),
+        OutputFormat::JsonSchema {
+            name: "wx".to_owned(),
+            schema: json!({ "type": "object" }),
+            strict: true,
+        },
+    );
+    req.messages.push(CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        content: String::new(),
+        tool_calls: vec![ToolCall {
+            id: "call_prev".to_owned(),
+            name: "get_weather".to_owned(),
+            arguments: json!({ "city": "Dublin" }),
+        }],
+        tool_result: None,
+    });
+    req.messages.push(CanonicalMessage {
+        role: CanonicalRole::Tool,
+        content: String::new(),
+        tool_calls: Vec::new(),
+        tool_result: Some(ToolResult {
+            tool_call_id: "call_prev".to_owned(),
+            content: "14C".to_owned(),
+            is_error: false,
+        }),
+    });
+
+    let body = build_request_body(&req, ToolBridgeMode::Auto);
+    assert_eq!(body["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        body["tool_choice"],
+        json!({ "type": "function", "function": { "name": "get_weather" } })
+    );
+    assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "call_prev");
+    assert_eq!(body["messages"][3]["role"], "tool");
+    assert_eq!(body["messages"][3]["tool_call_id"], "call_prev");
+    assert_eq!(body["messages"][3]["content"], "14C");
+    assert_eq!(body["response_format"]["type"], "json_schema");
+    assert_eq!(body["response_format"]["json_schema"]["name"], "wx");
+
+    let xml_body = build_request_body(&req, ToolBridgeMode::Xml);
+    assert!(xml_body.get("tools").is_none());
+    assert!(xml_body.get("tool_choice").is_none());
+    assert!(
+        xml_body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<tool_call>")
+    );
+
+    let mut parser = OpenAiSseParser::new();
+    let mut events = Vec::new();
+    for line in [
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"get_weather","arguments":"{\"city\":"}}]}}]}"#,
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Dublin\"}"}},{"index":1,"id":"call_b","type":"function","function":{"name":"add_numbers","arguments":"{\"a\":1,\"b\":2}"}}]}}]}"#,
+        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":5}}"#,
+    ] {
+        events.extend(parser.parse_line(line).unwrap());
+    }
+    assert_eq!(
+        events,
+        vec![
+            CanonicalEvent::ToolCallStart {
+                index: 0,
+                id: "call_a".to_owned(),
+                name: "get_weather".to_owned(),
+            },
+            CanonicalEvent::ToolCallDelta {
+                index: 0,
+                arguments_json: "{\"city\":".to_owned(),
+            },
+            CanonicalEvent::ToolCallDelta {
+                index: 0,
+                arguments_json: "\"Dublin\"}".to_owned(),
+            },
+            CanonicalEvent::ToolCallStart {
+                index: 1,
+                id: "call_b".to_owned(),
+                name: "add_numbers".to_owned(),
+            },
+            CanonicalEvent::ToolCallDelta {
+                index: 1,
+                arguments_json: "{\"a\":1,\"b\":2}".to_owned(),
+            },
+            CanonicalEvent::ToolCallEnd { index: 0 },
+            CanonicalEvent::ToolCallEnd { index: 1 },
+            CanonicalEvent::Usage(Usage {
+                input_tokens: 8,
+                output_tokens: 5,
+            }),
+            CanonicalEvent::Done {
+                stop_reason: StopReason::ToolUse,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn child_env_and_mcp_config_expose_only_dummy_and_ephemeral_tokens() {
+    let bundle = CaBundlePaths {
+        ca_pem_path: "/tmp/subrun-ca.pem".into(),
+        merged_bundle_path: "/tmp/subrun-ca-bundle.pem".into(),
+    };
+    let env = build_child_env(8787, 8788, &bundle, false);
+    for (k, v) in &env {
+        if k == "OPENAI_API_KEY" || k == "ANTHROPIC_API_KEY" {
+            assert_eq!(v, DUMMY_API_KEY);
+        }
+        assert!(!v.contains("sk-ant-"));
+        assert!(!v.contains("sk-proj-"));
+        assert!(!v.contains("ghp_"));
+        assert!(!v.contains("gho_"));
+    }
+
+    let bridge = McpBridge::start(sample_tools(), Duration::from_millis(20))
+        .await
+        .unwrap();
+    let config_str = serde_json::to_string(&bridge.claude_mcp_config_json()).unwrap();
+    assert!(config_str.contains(bridge.auth_token()));
+    for (k, v) in std::env::vars() {
+        let upper = k.to_ascii_uppercase();
+        if v.len() >= 8
+            && (upper.contains("TOKEN")
+                || upper.contains("SECRET")
+                || upper.contains("API_KEY")
+                || upper.contains("AUTH"))
+        {
+            assert!(
+                !config_str.contains(&v),
+                "host env secret {k} leaked into MCP config"
+            );
+        }
+    }
 }
