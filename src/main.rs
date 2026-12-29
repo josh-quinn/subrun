@@ -32,6 +32,9 @@ enum Commands {
         tool_bridge: ToolBridgeMode,
         #[arg(long)]
         vscode_lm_url: Option<String>,
+        /// Bearer token for the VS Code LM bridge (falls back to SUBRUN_VSCODE_LM_TOKEN env var).
+        #[arg(long)]
+        vscode_lm_token: Option<String>,
         /// Omit OPENAI_BASE_URL and ANTHROPIC_BASE_URL to force selective TLS MITM interception.
         #[arg(long)]
         mitm_only: bool,
@@ -60,6 +63,9 @@ enum Commands {
         tool_bridge: ToolBridgeMode,
         #[arg(long)]
         vscode_lm_url: Option<String>,
+        /// Bearer token for the VS Code LM bridge (falls back to SUBRUN_VSCODE_LM_TOKEN env var).
+        #[arg(long)]
+        vscode_lm_token: Option<String>,
         #[arg(long, default_value = DEFAULT_SIDECAR_IMAGE)]
         sidecar_image: String,
         #[arg(long, default_value = "0.0.0.0")]
@@ -92,6 +98,9 @@ enum Commands {
         ca_dir: Option<PathBuf>,
         #[arg(long)]
         vscode_lm_url: Option<String>,
+        /// Bearer token for the VS Code LM bridge (falls back to SUBRUN_VSCODE_LM_TOKEN env var).
+        #[arg(long)]
+        vscode_lm_token: Option<String>,
         #[arg(long)]
         verbose: bool,
     },
@@ -117,6 +126,7 @@ async fn main() -> ExitCode {
             config,
             tool_bridge,
             vscode_lm_url,
+            vscode_lm_token,
             mitm_only,
             electron,
             no_tier3_hooks,
@@ -129,6 +139,7 @@ async fn main() -> ExitCode {
                 config_path: config,
                 tool_bridge,
                 vscode_lm_url,
+                vscode_lm_token,
                 mitm_only,
                 tier3_hooks: !no_tier3_hooks,
                 electron,
@@ -144,6 +155,7 @@ async fn main() -> ExitCode {
             config,
             tool_bridge,
             vscode_lm_url,
+            vscode_lm_token,
             sidecar_image,
             bind_host,
             docker_args,
@@ -155,6 +167,7 @@ async fn main() -> ExitCode {
                 config_path: config,
                 tool_bridge,
                 vscode_lm_url,
+                vscode_lm_token,
                 sidecar_image,
                 bind_host,
                 docker_args,
@@ -173,6 +186,7 @@ async fn main() -> ExitCode {
             transparent_bind,
             ca_dir,
             vscode_lm_url,
+            vscode_lm_token,
             ..
         } => match pool.as_deref().map(parse_pool_arg).transpose() {
             Ok(parsed_pool) => run_serve(ServeOptions {
@@ -185,6 +199,7 @@ async fn main() -> ExitCode {
                 transparent_bind,
                 ca_dir,
                 vscode_lm_url,
+                vscode_lm_token,
             })
             .await
             .map_err(|err| err.to_string()),

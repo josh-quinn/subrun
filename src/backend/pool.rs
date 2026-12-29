@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
+use tracing::debug;
 
 use crate::backend::Backend;
 use crate::config::{
@@ -517,9 +518,19 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
 
         for idx in candidates {
             let member = &self.members[idx];
+            debug!(
+                backend = %member.id,
+                model = %effective_req.model,
+                "pool attempting backend"
+            );
             let mut rx = match member.backend.complete(effective_req.clone()).await {
                 Ok(rx) => rx,
                 Err(err) => {
+                    debug!(
+                        backend = %member.id,
+                        error = %err,
+                        "pool backend failed pre-stream; failing over"
+                    );
                     self.record_failure(member.id, Some(&err));
                     continue;
                 }
@@ -580,9 +591,18 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
                     return Ok(out_rx);
                 }
                 Some(Err(err)) => {
+                    debug!(
+                        backend = %member.id,
+                        error = %err,
+                        "pool backend failed pre-stream; failing over"
+                    );
                     self.record_failure(member.id, Some(&err));
                 }
                 None => {
+                    debug!(
+                        backend = %member.id,
+                        "pool backend closed stream before first event; failing over"
+                    );
                     self.record_failure(member.id, None);
                 }
             }

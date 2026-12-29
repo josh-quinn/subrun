@@ -114,6 +114,7 @@ pub struct ContainerOptions {
     pub config_path: Option<PathBuf>,
     pub tool_bridge: ToolBridgeMode,
     pub vscode_lm_url: Option<String>,
+    pub vscode_lm_token: Option<String>,
     pub sidecar_image: String,
     pub bind_host: String,
     pub docker_args: Vec<String>,
@@ -385,7 +386,7 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
         opts.config_path.as_deref(),
         default_cfg.as_deref(),
         opts.vscode_lm_url.as_deref(),
-        None,
+        opts.vscode_lm_token.as_deref(),
         opts.tool_bridge,
     )?;
     let router = build_router(backend, primary_backend);

@@ -9,7 +9,7 @@ use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::backend::AnyBackend;
 use crate::backend::pool::{PoolConfig, PoolMember, PooledBackend};
@@ -47,6 +47,7 @@ pub struct ExecOptions {
     pub config_path: Option<PathBuf>,
     pub tool_bridge: ToolBridgeMode,
     pub vscode_lm_url: Option<String>,
+    pub vscode_lm_token: Option<String>,
     pub mitm_only: bool,
     pub tier3_hooks: bool,
     pub electron: bool,
@@ -64,6 +65,20 @@ pub struct ServeOptions {
     pub transparent_bind: Option<String>,
     pub ca_dir: Option<PathBuf>,
     pub vscode_lm_url: Option<String>,
+    pub vscode_lm_token: Option<String>,
+}
+
+/// Resolves the VS Code LM bridge bearer token with CLI > env > config precedence,
+/// ignoring empty strings.
+pub fn resolve_vscode_lm_token(
+    cli_token: Option<String>,
+    env_token: Option<String>,
+    config_token: Option<String>,
+) -> Option<String> {
+    cli_token
+        .filter(|s| !s.is_empty())
+        .or_else(|| env_token.filter(|s| !s.is_empty()))
+        .or_else(|| config_token.filter(|s| !s.is_empty()))
 }
 
 /// Builds a configured single backend or [`PooledBackend`] from CLI overrides and optional JSON config.
@@ -86,20 +101,35 @@ pub fn build_configured_backend(
         .map(str::to_owned)
         .or(resolved.vscode_lm.url)
         .unwrap_or_else(|| DEFAULT_VSCODE_LM_URL.to_owned());
-    // Wave 3 attaches this token as an Authorization header and adds SUBRUN_VSCODE_LM_TOKEN env fallback.
-    let _effective_vscode_lm_token = vscode_lm_token
-        .map(str::to_owned)
-        .or(resolved.vscode_lm.token);
+    let effective_vscode_lm_token = resolve_vscode_lm_token(
+        vscode_lm_token.map(str::to_owned),
+        std::env::var("SUBRUN_VSCODE_LM_TOKEN").ok(),
+        resolved.vscode_lm.token,
+    );
+    let vscode_lm_auth_configured = effective_vscode_lm_token
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    debug!(vscode_lm_auth_configured, "resolved vscode-lm bridge auth");
 
     let primary_id = resolved.pool[0];
     if resolved.pool.len() == 1 && resolved.aliases.is_empty() && resolved.quotas.is_empty() {
-        let single = AnyBackend::new(primary_id, effective_vscode_lm_url, tool_bridge)?;
+        let single = AnyBackend::new_with_vscode_token(
+            primary_id,
+            effective_vscode_lm_url,
+            effective_vscode_lm_token,
+            tool_bridge,
+        )?;
         return Ok((Arc::new(single), primary_id));
     }
 
     let mut members = Vec::with_capacity(resolved.pool.len());
     for member_id in resolved.pool {
-        let inner = AnyBackend::new(member_id, effective_vscode_lm_url.clone(), tool_bridge)?;
+        let inner = AnyBackend::new_with_vscode_token(
+            member_id,
+            effective_vscode_lm_url.clone(),
+            effective_vscode_lm_token.clone(),
+            tool_bridge,
+        )?;
         members.push(PoolMember {
             id: member_id,
             backend: Arc::new(inner),
@@ -194,7 +224,7 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
         opts.config_path.as_deref(),
         default_cfg.as_deref(),
         opts.vscode_lm_url.as_deref(),
-        None,
+        opts.vscode_lm_token.as_deref(),
         opts.tool_bridge,
     )?;
     let router = build_router(Arc::clone(&backend), primary_backend);
@@ -295,7 +325,7 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         opts.config_path.as_deref(),
         default_cfg.as_deref(),
         opts.vscode_lm_url.as_deref(),
-        None,
+        opts.vscode_lm_token.as_deref(),
         opts.tool_bridge,
     )?;
     let router = build_router(Arc::clone(&backend), primary_backend);
