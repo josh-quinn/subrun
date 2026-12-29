@@ -13,8 +13,8 @@ use tracing::{debug, warn};
 
 use crate::backend::pool::classify_rate_limit;
 use crate::backend::{
-    Backend, append_system_section, build_mcp_tool_choice_prompt, emit_tool_calls,
-    render_prompt_with_system,
+    Backend, append_system_section, build_mcp_tool_choice_prompt, build_tool_history_prompt,
+    emit_tool_calls, render_prompt_with_system,
 };
 use crate::bridge::mcp::{DEFAULT_MCP_CAPTURE_GRACE, MCP_SERVER_NAME, McpBridge};
 use crate::bridge::xml::{XmlToolCallParser, build_json_output_prompt, build_xml_tool_prompt};
@@ -562,6 +562,12 @@ async fn run_claude_warm_turn(
                 &xml_prompt,
             ));
         }
+        if let Some(history_guide) = build_tool_history_prompt(&effective_req) {
+            effective_req.system = Some(append_system_section(
+                effective_req.system.as_deref(),
+                &history_guide,
+            ));
+        }
     }
 
     let slot_alive = guard
@@ -690,6 +696,9 @@ async fn run_claude_attempt(
         if !xml_prompt.is_empty() {
             req.system = Some(append_system_section(req.system.as_deref(), &xml_prompt));
         }
+        if let Some(history_guide) = build_tool_history_prompt(&req) {
+            req.system = Some(append_system_section(req.system.as_deref(), &history_guide));
+        }
         Some(XmlToolCallParser::new())
     } else {
         None
@@ -698,6 +707,9 @@ async fn run_claude_attempt(
     if mode == AttemptMode::Mcp {
         if let Some(directive) = build_mcp_tool_choice_prompt(&req.tool_choice) {
             req.system = Some(append_system_section(req.system.as_deref(), &directive));
+        }
+        if let Some(history_guide) = build_tool_history_prompt(&req) {
+            req.system = Some(append_system_section(req.system.as_deref(), &history_guide));
         }
         let mut bridge = McpBridge::start(effective_tools.to_vec(), capture_grace).await?;
         let path = bridge.write_claude_mcp_config()?;

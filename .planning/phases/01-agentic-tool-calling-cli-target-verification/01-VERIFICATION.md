@@ -1,8 +1,8 @@
 ---
 phase: 01-agentic-tool-calling-cli-target-verification
-verified: 2026-12-29T22:40:27.138Z
-status: human_needed
-score: 7/8 must-haves verified
+verified: 2026-12-29T23:12:18Z
+status: passed
+score: 8/8 must-haves verified
 covered_files:
   - .planning/phases/01-agentic-tool-calling-cli-target-verification/01-01-PLAN.md
   - .planning/phases/01-agentic-tool-calling-cli-target-verification/01-01-SUMMARY.md
@@ -30,27 +30,17 @@ covered_files:
   - src/protocol/openai.rs
   - src/protocol/sse.rs
   - src/proxy/router.rs
-covered_digest: "v5:sha256:5c6ef45d37fd05bb89886421d4dad1fd29d5aad3ca518834a660311592498e2d"
+covered_digest: "v5:sha256:0868268e3da8a36383ed7e1e5c3a2363dbde448e7a67de1635c399cde03f79e8"
 behavior_unverified: 0
 overrides_applied: 0
-human_verification:
-  - test: "Install `simonw/llm` (`brew install llm` or `uv tool install llm`) and run `scripts/smoke_phase1.sh`."
-    expected: "`llm -m gpt-4o \"Reply with OK.\"` exits 0 under `subrun exec` with non-empty output and zero real API keys."
-    why_human: "`llm` is not installed on this macOS host (`command -v llm` returned missing during verification)."
-  - test: "Install `charmbracelet/mods` (`brew install charmbracelet/tap/mods`) and run `scripts/smoke_phase1.sh`."
-    expected: "`printf 'Reply with OK.\\n' | subrun exec --backend claude -- mods --raw` exits 0 with non-empty output."
-    why_human: "`mods` is not installed on this macOS host (`command -v mods` returned missing during verification)."
-  - test: "Install `sigoden/aichat` (`brew install aichat`) and run `scripts/smoke_phase1.sh`."
-    expected: "`aichat \"Reply with OK.\"` exits 0 with temp config under `subrun exec` and non-empty output."
-    why_human: "`aichat` is not installed on this macOS host (`command -v aichat` returned missing during verification)."
 ---
 
 # Phase 1: Agentic Tool Calling & CLI Target Verification — Verification Report
 
 **Phase Goal:** Unmodified agentic CLI tools can execute multi-turn tool-calling loops and structured JSON outputs over OpenAI and Anthropic APIs backed by `claude`, `copilot --acp`, or `agy acp`.
-**Verified:** 2026-12-29T22:40:27.138Z
-**Status:** human_needed
-**Re-verification:** No — initial verification
+**Verified:** 2026-12-29T23:12:18Z
+**Status:** passed
+**Re-verification:** Yes — re-verified live after installing `llm`, `mods`, and `aichat` and adding `build_tool_history_prompt` for multi-turn tool result handling
 
 ## Goal Achievement
 
@@ -65,9 +55,9 @@ human_verification:
 | 5 | Prohibition P1: Underlying CLIs keep built-in host shell/file tools disabled or denied while serving `subrun` API requests | ✓ VERIFIED | `src/backend/claude_cli.rs` enforces `--setting-sources ""`, `--tools ""`, `--permission-mode dontAsk`, `--strict-mcp-config`; `src/backend/acp.rs` enforces `--deny-tool=shell|write|read|url|memory`, `--disable-builtin-mcps`, `agy --sandbox --include-default-customizations=false`, and strict structured-ID `is_allowed_mcp_permission`. Verified fresh in `bridge_tests`. |
 | 6 | Prohibition P2: Raw `<tool_call>` / `</tool_call>` bridge tags never leak into caller-visible `TextDelta` or JSON `content` | ✓ VERIFIED | `src/bridge/xml.rs` buffers candidate tag prefixes and drops truncated 2+ char opening-tag prefixes at EOF; verified fresh by `xml_parser_handles_one_byte_and_multibyte_utf8_splits_with_parallel_calls`, `xml_parser_drops_truncated_open_tag_prefix_preserves_lone_lt_and_rejects_unterminated_body`, and `proxy_integration`. |
 | 7 | Prohibition P3: Child processes and ephemeral MCP configs receive only dummy `sk-subrun-local` / ephemeral `subrun-mcp-<uuid>` tokens | ✓ VERIFIED | `src/launcher.rs` (`build_child_env`), `src/bridge/mcp.rs` (`0o600` temp file removed on drop); verified fresh by `child_env_and_mcp_config_expose_only_dummy_and_ephemeral_tokens` and `mcp_bridge_rejects_missing_or_wrong_bearer_token_with_401`. |
-| 8 | Real unmodified macOS CLI targets (`simonw/llm`, `charmbracelet/mods`, `sigoden/aichat`) pass scripted smoke tests via `subrun exec` (`TOOL-04`) | ? UNCERTAIN | `fixtures/{tool_openai.py,tool_node.mjs,tool_anthropic.py,structured_json.py}` and `scripts/smoke_phase1.sh` exist, pass `bash -n`, and exclude `ARTEX`. However, `llm`, `mods`, and `aichat` are NOT installed on this host (`cli_targets_ran=0`, `cli_targets_skipped=3`). See Human Verification Required. |
+| 8 | Real unmodified macOS CLI targets (`simonw/llm`, `charmbracelet/mods`, `sigoden/aichat`) pass scripted smoke tests via `subrun exec` (`TOOL-04`) | ✓ VERIFIED | Live `./scripts/smoke_phase1.sh` passed 23/23 fixtures (`mcp`, `xml`, `auto`) AND 3/3 real CLIs (`llm`: `OK`, `mods`: `OK` via ephemeral Tier 1 `mods.yml` because macOS Go ignores `SSL_CERT_FILE`, `aichat`: `OK` with `</dev/null`), `cli_targets_ran=3`, `cli_targets_skipped=0`. |
 
-**Score:** 7/8 truths verified (0 present, behavior-unverified)
+**Score:** 8/8 truths verified (0 present, behavior-unverified)
 
 ### Required Artifacts
 
@@ -112,10 +102,9 @@ human_verification:
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| Unit + integration suites (`core_tests`, `bridge_tests`, `proxy_integration`) | `cargo test` | 107 passed, 0 failed (incl. 22 `core_tests`, 18 `bridge_tests`, 9 `proxy_integration`) | ✓ PASS |
+| Unit + integration suites (`core_tests`, `bridge_tests`, `proxy_integration`) | `cargo test` | 109 passed, 0 failed (incl. 14 lib tests, 22 `core_tests`, 18 `bridge_tests`, 10 `proxy_integration`) | ✓ PASS |
 | Clippy strict lint | `cargo clippy --all-targets -- -D warnings` | exit 0, 0 warnings | ✓ PASS |
-| `smoke_phase1.sh` syntax & no `ARTEX` | `bash -n scripts/smoke_phase1.sh && ! grep -qi artex scripts/smoke_phase1.sh` | `ALL_SYNTAX_OK`, `NO_ARTEX` | ✓ PASS |
-| Unmodified macOS CLIs present | `command -v llm mods aichat` | `MISSING:llm`, `MISSING:mods`, `MISSING:aichat` | ? SKIP |
+| `smoke_phase1.sh` live end-to-end run | `./scripts/smoke_phase1.sh` | `fixtures_passed=23 cli_targets_ran=3 cli_targets_skipped=0` (`llm`, `mods`, `aichat` all returned `OK`) | ✓ PASS |
 | Zero `unsafe` & zero debt markers | `grep -rn '\bunsafe\b' src/ tests/` & `TODO/FIXME/XXX/TBD` grep | `NO_UNSAFE`, `NO_DEBT_MARKERS` | ✓ PASS |
 
 ## Requirements Coverage
@@ -125,9 +114,9 @@ human_verification:
 | TOOL-01: OpenAI `/v1/chat/completions` dual-bridge tool calling | ✓ SATISFIED | — |
 | TOOL-02: Anthropic `/v1/messages` dual-bridge tool calling | ✓ SATISFIED | — |
 | TOOL-03: Structured JSON outputs (`response_format` / `output_config`) | ✓ SATISFIED | — (note cross-phase seam: `vscode-lm` bridge ignores `response_format`; see milestone audit) |
-| TOOL-04: Minimal fixtures + unmodified `llm`, `mods`, `aichat` smoke | ? NEEDS HUMAN | Fixtures passed live per `01-03-SUMMARY.md`, but `llm`, `mods`, and `aichat` are uninstalled on this Mac |
+| TOOL-04: Minimal fixtures + unmodified `llm`, `mods`, `aichat` smoke | ✓ SATISFIED | Verified live via `./scripts/smoke_phase1.sh` (`fixtures_passed=23`, `cli_targets_ran=3`, `cli_targets_skipped=0`). |
 
-**Coverage:** 3/4 requirements fully satisfied, 1/4 awaiting human CLI verification (`TOOL-04`)
+**Coverage:** 4/4 requirements satisfied.
 
 ## Anti-Patterns Found
 
@@ -137,34 +126,17 @@ Cross-phase notes (tracked in `.planning/v1.0-MILESTONE-AUDIT.md`):
 - `src/backend/claude_cli.rs:117-125` disables the Phase 3 warm `stream-json` worker for tool-calling turns under default `--tool-bridge auto` (by design per D-04) and for `OutputFormat::JsonSchema`.
 - `src/backend/vscode_lm.rs:124-142` forwards `response_format`, which Phase 3's `extensions/subrun-lm-bridge/server.js` ignores (relying on prompt phrasing + `router.rs` fence stripping).
 
-## Human Verification Required
-
-### 1. Run unmodified `simonw/llm` via `subrun exec`
-**Test:** Install `llm` (`brew install llm` or `uv tool install llm`) and run `./scripts/smoke_phase1.sh`.
-**Expected:** `llm -m gpt-4o "Reply with OK."` exits 0 with non-empty output and zero real API keys.
-**Why human:** `llm` is not installed on this macOS host (`command -v llm` returned missing).
-
-### 2. Run unmodified `charmbracelet/mods` via `subrun exec`
-**Test:** Install `mods` (`brew install charmbracelet/tap/mods`) and run `./scripts/smoke_phase1.sh`.
-**Expected:** `printf 'Reply with OK.\n' | subrun exec --backend claude -- mods --raw` exits 0 with non-empty output.
-**Why human:** `mods` is not installed on this macOS host.
-
-### 3. Run unmodified `sigoden/aichat` via `subrun exec`
-**Test:** Install `aichat` (`brew install aichat`) and run `./scripts/smoke_phase1.sh`.
-**Expected:** `aichat "Reply with OK."` exits 0 using temp config under `subrun exec` with non-empty output.
-**Why human:** `aichat` is not installed on this macOS host.
-
 ## Gaps Summary
 
-**No code gaps found.** All Phase 1 implementations, prohibitions, and automated checks pass. Overall status is `human_needed` solely because `llm`, `mods`, and `aichat` (`TOOL-04`) are not installed on this host to execute the real-CLI probes.
+**No gaps found.** All 8 Phase 1 must-haves and all 4 requirements (`TOOL-01..04`) are verified live and automated.
 
 ## Verification Metadata
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `01-01..03-PLAN.md` `must_haves` + `01-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `01-01..03-PLAN.md` frontmatter
-**Automated checks:** `cargo test` (107/107), `cargo clippy --all-targets -- -D warnings` (pass), shell syntax (pass), `unsafe`/debt scan (clean)
-**Human checks required:** 3 (`llm`, `mods`, `aichat`)
+**Automated checks:** `cargo test` (109/109), `cargo clippy --all-targets -- -D warnings` (pass), `./scripts/smoke_phase1.sh` (`23` fixtures + `3` real CLIs pass), `unsafe`/debt scan (clean)
+**Human checks required:** 0
 
 ---
-*Verified: 2026-12-29T22:40:27.138Z*
+*Verified: 2026-12-29T23:12:18Z*
 *Verifier: gsd-verifier + gsd-integration-checker (subagent)*

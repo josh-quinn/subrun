@@ -122,7 +122,17 @@ run_cli_probe "llm" "brew install llm  # or uv tool install llm" \
 if command -v mods >/dev/null 2>&1; then
   start_s="$SECONDS"
   echo "--- RUN CLI: mods"
-  mods_out="$(printf 'Reply with OK.\n' | "$SUBRUN_BIN" exec --backend "$primary_backend" -- mods --raw)"
+  # macOS Go ignores SSL_CERT_FILE (uses Security.framework) and mods.yml hardcodes
+  # https://api.openai.com/v1, so point an ephemeral mods.yml at subrun's Tier 1 OPENAI_BASE_URL.
+  mods_out="$("$SUBRUN_BIN" exec --backend "$primary_backend" -- sh -c '
+    mods_home="$(mktemp -d)"
+    trap "rm -rf \"$mods_home\"" EXIT
+    mkdir -p "$mods_home/Library/Application Support/mods" "$mods_home/.config/mods"
+    cfg="$(printf "default-api: openai\ndefault-model: gpt-4o\napis:\n  openai:\n    base-url: %s\n    api-key-env: OPENAI_API_KEY\n    models:\n      gpt-4o:\n        max-input-chars: 392000\n" "$OPENAI_BASE_URL")"
+    printf "%s\n" "$cfg" > "$mods_home/Library/Application Support/mods/mods.yml"
+    printf "%s\n" "$cfg" > "$mods_home/.config/mods/mods.yml"
+    printf "Reply with OK.\n" | HOME="$mods_home" XDG_CONFIG_HOME="$mods_home/.config" mods --raw --no-cache
+  ')"
   if [[ -z "${mods_out//[[:space:]]/}" ]]; then
     echo "ERROR: mods exited 0 with empty output" >&2
     exit 1
@@ -144,7 +154,7 @@ clients:
 EOF
   start_s="$SECONDS"
   echo "--- RUN CLI: aichat"
-  aichat_out="$("$SUBRUN_BIN" exec --backend "$primary_backend" -- env AICHAT_CONFIG_DIR="$aichat_tmp" aichat "Reply with OK.")"
+  aichat_out="$("$SUBRUN_BIN" exec --backend "$primary_backend" -- env AICHAT_CONFIG_DIR="$aichat_tmp" aichat "Reply with OK." </dev/null)"
   if [[ -z "${aichat_out//[[:space:]]/}" ]]; then
     echo "ERROR: aichat exited 0 with empty output" >&2
     exit 1

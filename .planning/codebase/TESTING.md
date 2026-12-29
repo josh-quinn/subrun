@@ -1,6 +1,6 @@
 # Testing
 
-## Automated Suite (108 Rust tests + 6 Node tests)
+## Automated Suite (109 Rust tests + 6 Node tests)
 Run all automated checks:
 ```bash
 cargo test
@@ -8,7 +8,7 @@ cargo clippy --all-targets -- -D warnings
 node --test extensions/subrun-lm-bridge/test/server.test.mjs
 ```
 
-### Rust Test Files (`tests/` — 95 tests; `src/` inline — 13 tests)
+### Rust Test Files (`tests/` — 95 tests; `src/` inline — 14 tests)
 | File | Count | Coverage |
 | --- | --- | --- |
 | `tests/core_tests.rs` | 22 | `StreamPhase`, `TargetHost`, OpenAI/Anthropic parsers & encoders, `ClaudeStreamParser`, ACP parsing, `vscode_lm` SSE, `CONNECT` parsing, env builder |

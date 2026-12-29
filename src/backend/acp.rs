@@ -12,7 +12,8 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::backend::{
-    Backend, append_section, build_mcp_tool_choice_prompt, emit_tool_calls, render_prompt,
+    Backend, append_section, build_mcp_tool_choice_prompt, build_tool_history_prompt,
+    emit_tool_calls, render_prompt,
 };
 use crate::bridge::mcp::{DEFAULT_MCP_CAPTURE_GRACE, MCP_SERVER_NAME, McpBridge};
 use crate::bridge::xml::{XmlToolCallParser, build_json_output_prompt, build_xml_tool_prompt};
@@ -1029,6 +1030,9 @@ async fn run_mcp_turn(
     if let Some(directive) = build_mcp_tool_choice_prompt(&cmd.req.tool_choice) {
         append_section(&mut prompt, &directive);
     }
+    if let Some(history_guide) = build_tool_history_prompt(&cmd.req) {
+        append_section(&mut prompt, &history_guide);
+    }
 
     let respawn_on_err = cmd.tool_bridge != ToolBridgeMode::Auto;
     let session_id = ensure_session(
@@ -1084,6 +1088,9 @@ async fn run_xml_turn(
     let refs: Vec<&ToolDefinition> = effective_tools.iter().collect();
     let xml_prompt = build_xml_tool_prompt(&refs, &cmd.req.tool_choice);
     append_section(&mut prompt, &xml_prompt);
+    if let Some(history_guide) = build_tool_history_prompt(&cmd.req) {
+        append_section(&mut prompt, &history_guide);
+    }
 
     run_cached_acp_turn(
         config,

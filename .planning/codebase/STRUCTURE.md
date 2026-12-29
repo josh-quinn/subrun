@@ -47,5 +47,5 @@ subrun/
 ├── deploy/qubes/                     # Qubes ProxyVM redirect, qrexec RPC, policy, CA installer, QUBES.md
 ├── scripts/                          # smoke_phase1.sh .. smoke_phase4.sh live end-to-end scripts
 ├── fixtures/                         # Hostile HTTP, tool-calling, structured JSON, Go & Rust fixtures
-└── tests/                            # 11 integration/unit test files (95 tests + 13 src tests = 108)
+└── tests/                            # 11 integration/unit test files (95 tests + 14 src tests = 109)
 ```

@@ -195,6 +195,22 @@ pub(crate) fn build_mcp_tool_choice_prompt(choice: &ToolChoice) -> Option<String
     }
 }
 
+pub(crate) fn build_tool_history_prompt(req: &CanonicalRequest) -> Option<String> {
+    if !req.messages.iter().any(|m| m.tool_result.is_some()) {
+        return None;
+    }
+    if matches!(req.tool_choice, ToolChoice::Required | ToolChoice::Tool(_)) {
+        return None;
+    }
+    Some(
+        "Earlier `[Tool call ...]` and `[Tool result ...]` entries in the conversation \
+         transcript are authentic tool executions already completed by the caller. Use \
+         those tool results directly to answer the user and do NOT re-invoke a tool \
+         whose result is already present unless additional new data is genuinely required."
+            .to_owned(),
+    )
+}
+
 pub(crate) fn append_section(base: &mut String, section: &str) {
     if section.trim().is_empty() {
         return;
@@ -212,4 +228,55 @@ pub(crate) fn append_system_section(existing: Option<&str>, section: &str) -> St
         .to_owned();
     append_section(&mut out, section);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{CanonicalMessage, OutputFormat, ToolResult};
+
+    fn sample_req(has_tool_result: bool, tool_choice: ToolChoice) -> CanonicalRequest {
+        let mut messages = vec![CanonicalMessage {
+            role: CanonicalRole::User,
+            content: "Compute 17 + 25".to_owned(),
+            tool_calls: vec![],
+            tool_result: None,
+        }];
+        if has_tool_result {
+            messages.push(CanonicalMessage {
+                role: CanonicalRole::Tool,
+                content: String::new(),
+                tool_calls: vec![],
+                tool_result: Some(ToolResult {
+                    tool_call_id: "call_1".to_owned(),
+                    content: "42".to_owned(),
+                    is_error: false,
+                }),
+            });
+        }
+        CanonicalRequest {
+            model: "gpt-4o".to_owned(),
+            system: None,
+            messages,
+            max_tokens: None,
+            stream: false,
+            tools: vec![],
+            tool_choice,
+            output_format: OutputFormat::Text,
+        }
+    }
+
+    #[test]
+    fn tool_history_prompt_only_applies_when_results_present_and_choice_not_forced() {
+        assert!(build_tool_history_prompt(&sample_req(false, ToolChoice::Auto)).is_none());
+        assert!(build_tool_history_prompt(&sample_req(true, ToolChoice::Required)).is_none());
+        assert!(
+            build_tool_history_prompt(&sample_req(true, ToolChoice::Tool("add".to_owned())))
+                .is_none()
+        );
+        let prompt = build_tool_history_prompt(&sample_req(true, ToolChoice::Auto))
+            .expect("auto with tool_result should emit history directive");
+        assert!(prompt.contains("[Tool result ...]"));
+        assert!(prompt.contains("do NOT re-invoke"));
+    }
 }
