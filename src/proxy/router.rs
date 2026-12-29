@@ -20,13 +20,15 @@ use crate::domain::{
 use crate::protocol::anthropic::{self, AnthropicStreamEncoder};
 use crate::protocol::openai::{self, OpenAiStreamEncoder};
 use crate::protocol::sse::{collect_non_streaming, event_stream_to_sse};
-use crate::protocol::{healthz_response, models_response};
+use crate::protocol::{healthz_response_with_diagnostics, models_response};
+use crate::proxy::diagnostics::TlsDiagnostics;
 
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 struct AppState<B> {
     backend: Arc<B>,
     backend_id: BackendId,
+    diagnostics: Option<Arc<TlsDiagnostics>>,
 }
 
 impl<B> Clone for AppState<B> {
@@ -34,15 +36,26 @@ impl<B> Clone for AppState<B> {
         Self {
             backend: Arc::clone(&self.backend),
             backend_id: self.backend_id,
+            diagnostics: self.diagnostics.as_ref().map(Arc::clone),
         }
     }
 }
 
 /// Builds the unified Axum router shared by both Tier 1 plaintext HTTP and Tier 2 TLS MITM.
 pub fn build_router<B: Backend + 'static>(backend: Arc<B>, backend_id: BackendId) -> Router {
+    build_router_with_diagnostics(backend, backend_id, None)
+}
+
+/// Builds the unified Axum router exposing live TLS handshake diagnostics on `GET /healthz`.
+pub fn build_router_with_diagnostics<B: Backend + 'static>(
+    backend: Arc<B>,
+    backend_id: BackendId,
+    diagnostics: Option<Arc<TlsDiagnostics>>,
+) -> Router {
     let state = AppState {
         backend,
         backend_id,
+        diagnostics,
     };
 
     Router::new()
@@ -242,7 +255,12 @@ async fn handle_models() -> Response {
 }
 
 async fn handle_healthz<B: Backend + 'static>(State(state): State<AppState<B>>) -> Response {
-    Json(healthz_response(state.backend_id)).into_response()
+    let snap = state.diagnostics.as_deref().map(TlsDiagnostics::snapshot);
+    Json(healthz_response_with_diagnostics(
+        state.backend_id,
+        snap.as_ref(),
+    ))
+    .into_response()
 }
 
 fn sse_response<S>(stream: S) -> Response

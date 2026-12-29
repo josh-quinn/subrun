@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::domain::BackendId;
+use crate::proxy::diagnostics::TlsDiagnosticsSnapshot;
 
 #[derive(Debug, Error)]
 pub enum ProtocolError {
@@ -46,4 +47,18 @@ pub fn healthz_response(backend: BackendId) -> Value {
         "status": "ok",
         "backend": backend.as_str()
     })
+}
+
+pub fn healthz_response_with_diagnostics(
+    backend: BackendId,
+    diagnostics: Option<&TlsDiagnosticsSnapshot>,
+) -> Value {
+    let mut body = healthz_response(backend);
+    if let Some(snapshot) = diagnostics
+        && let Ok(val) = serde_json::to_value(snapshot)
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("tls_diagnostics".to_owned(), val);
+    }
+    body
 }

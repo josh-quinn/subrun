@@ -13,6 +13,7 @@ use tracing::{debug, warn};
 
 use crate::domain::TargetHost;
 use crate::proxy::ca::CertificateAuthority;
+use crate::proxy::diagnostics::TlsDiagnostics;
 
 const MAX_CONNECT_HEAD_BYTES: usize = 16 * 1024;
 const DEFAULT_HTTPS_PORT: u16 = 443;
@@ -81,7 +82,25 @@ pub async fn serve_mitm(
     listener: TcpListener,
     ca: Arc<CertificateAuthority>,
     router: Router,
+    shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
+    serve_mitm_with_diagnostics(
+        listener,
+        ca,
+        router,
+        shutdown,
+        Arc::new(TlsDiagnostics::default()),
+    )
+    .await
+}
+
+/// Serves the selective HTTPS `CONNECT` proxy while recording TLS handshake failures in `diagnostics`.
+pub async fn serve_mitm_with_diagnostics(
+    listener: TcpListener,
+    ca: Arc<CertificateAuthority>,
+    router: Router,
     mut shutdown: watch::Receiver<bool>,
+    diagnostics: Arc<TlsDiagnostics>,
 ) -> io::Result<()> {
     loop {
         tokio::select! {
@@ -94,8 +113,9 @@ pub async fn serve_mitm(
                 let (stream, peer) = accepted?;
                 let ca = Arc::clone(&ca);
                 let router = router.clone();
+                let diagnostics = Arc::clone(&diagnostics);
                 tokio::spawn(async move {
-                    if let Err(err) = handle_connection(stream, ca, router).await {
+                    if let Err(err) = handle_connection(stream, ca, router, Some(diagnostics)).await {
                         debug!(peer = %peer, error = %err, "MITM connection closed with error");
                     }
                 });
@@ -110,6 +130,7 @@ pub(crate) async fn serve_tls_with_router<S>(
     ca: Arc<CertificateAuthority>,
     target_host: TargetHost,
     router: Router,
+    diagnostics: Option<Arc<TlsDiagnostics>>,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -117,7 +138,15 @@ where
     let server_config = ca
         .server_config_for(target_host)
         .map_err(|e| io::Error::other(e.to_string()))?;
-    let tls_stream = TlsAcceptor::from(server_config).accept(stream).await?;
+    let tls_stream = match TlsAcceptor::from(server_config).accept(stream).await {
+        Ok(tls_stream) => tls_stream,
+        Err(err) => {
+            if let Some(diag) = &diagnostics {
+                diag.record_failure(target_host, &err);
+            }
+            return Err(err);
+        }
+    };
     let service = TowerToHyperService::new(router);
     if let Err(err) = AutoBuilder::new(TokioExecutor::new())
         .serve_connection(TokioIo::new(tls_stream), service)
@@ -132,6 +161,7 @@ async fn handle_connection(
     stream: TcpStream,
     ca: Arc<CertificateAuthority>,
     router: Router,
+    diagnostics: Option<Arc<TlsDiagnostics>>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let Some(request_line) = read_connect_head(&mut reader).await? else {
@@ -155,7 +185,7 @@ async fn handle_connection(
             .await?;
         reader.get_mut().flush().await?;
 
-        return serve_tls_with_router(reader, ca, target_host, router).await;
+        return serve_tls_with_router(reader, ca, target_host, router, diagnostics).await;
     }
 
     debug!(host = %target.host, port = target.port, "tunneling non-AI host untouched");

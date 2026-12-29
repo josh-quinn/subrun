@@ -220,7 +220,7 @@ async fn handle_transparent_connection(
     if let Some(target_host) = TargetHost::parse(&sni) {
         debug!(peer = %peer, host = %target_host, "transparently intercepting allowlisted AI host");
         let prefixed = PrefixedStream::new(buf, stream);
-        return serve_tls_with_router(prefixed, ca, target_host, router).await;
+        return serve_tls_with_router(prefixed, ca, target_host, router, None).await;
     }
 
     debug!(peer = %peer, host = %sni, "tunneling non-AI transparent SNI host untouched");
