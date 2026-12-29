@@ -5,8 +5,8 @@ progress:
   total_phases: 4
   completed_phases: 0
   total_plans: 3
-  completed_plans: 1
-  percent: 8
+  completed_plans: 2
+  percent: 17
 ---
 
 # Project State
@@ -16,14 +16,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-29)
 
 **Core value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
-**Current focus:** Phase 1 — Agentic Tool Calling & CLI Target Verification (Wave 1 complete; executing Wave 2: 01-02-PLAN.md)
+**Current focus:** Phase 1 — Agentic Tool Calling & CLI Target Verification (Wave 2 complete; executing Wave 3: 01-03-PLAN.md)
 
 ## Current Position
 
 Phase: 1 of 4 (Agentic Tool Calling & CLI Target Verification)
-Plan: 2 of 3 in current phase
-Status: Executing Wave 2 (`01-02-PLAN.md`)
-Last activity: 2026-12-29 — Merged Wave 1 (`01-01-PLAN.md`, 26/26 tests, 0 clippy warnings) to main; launching Wave 2 executor
+Plan: 3 of 3 in current phase
+Status: Executing Wave 3 (`01-03-PLAN.md`)
+Last activity: 2026-12-29 — Merged Wave 2 (`01-02-PLAN.md`, 40/40 tests, 0 clippy warnings) to main; launching Wave 3 executor
 
 Progress: [░░░░░░░░░░] 0%
 
