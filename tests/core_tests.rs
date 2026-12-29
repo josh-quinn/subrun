@@ -1026,7 +1026,7 @@ fn anthropic_stream_and_json_encode_parallel_tool_use_with_exact_ordering() {
 }
 
 #[test]
-fn serve_options_and_cli_expose_optional_transparent_bind() {
+fn serve_options_and_cli_expose_optional_transparent_and_bridge_flags() {
     let default_opts = ServeOptions {
         backend: Some(subrun::domain::BackendId::Claude),
         pool: None,
@@ -1035,19 +1035,40 @@ fn serve_options_and_cli_expose_optional_transparent_bind() {
         bind: "127.0.0.1:0".to_owned(),
         mitm_bind: "127.0.0.1:0".to_owned(),
         transparent_bind: None,
+        unix_bind: None,
+        unix_mode: subrun::bridge_transport::DEFAULT_UNIX_MODE,
+        unix_target: subrun::bridge_transport::UnixTarget::Mitm,
         ca_dir: None,
         vscode_lm_url: Some(DEFAULT_VSCODE_LM_URL.to_owned()),
         vscode_lm_token: None,
     };
     assert!(default_opts.transparent_bind.is_none());
+    assert!(default_opts.unix_bind.is_none());
+    assert_eq!(default_opts.unix_mode, 0o600);
+    assert_eq!(
+        default_opts.unix_target,
+        subrun::bridge_transport::UnixTarget::Mitm
+    );
 
     let explicit_opts = ServeOptions {
         transparent_bind: Some("127.0.0.1:0".to_owned()),
+        unix_bind: Some("/tmp/subrun.sock".into()),
+        unix_mode: 0o660,
+        unix_target: subrun::bridge_transport::UnixTarget::Http,
         ..default_opts
     };
     assert_eq!(
         explicit_opts.transparent_bind.as_deref(),
         Some("127.0.0.1:0")
+    );
+    assert_eq!(
+        explicit_opts.unix_bind.as_deref(),
+        Some(std::path::Path::new("/tmp/subrun.sock"))
+    );
+    assert_eq!(explicit_opts.unix_mode, 0o660);
+    assert_eq!(
+        explicit_opts.unix_target,
+        subrun::bridge_transport::UnixTarget::Http
     );
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
@@ -1056,10 +1077,41 @@ fn serve_options_and_cli_expose_optional_transparent_bind() {
         .expect("run subrun serve --help");
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
+    for flag in [
+        "--transparent-bind",
+        "--unix-bind",
+        "--unix-mode",
+        "--unix-target",
+    ] {
+        assert!(
+            stdout.contains(flag),
+            "missing {flag} in serve --help: {stdout}"
+        );
+    }
+
+    let stdio_help = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
+        .args(["bridge-stdio", "--help"])
+        .output()
+        .expect("run subrun bridge-stdio --help");
+    assert!(stdio_help.status.success());
+    let stdio_stdout = String::from_utf8(stdio_help.stdout).unwrap();
     assert!(
-        stdout.contains("--transparent-bind"),
-        "missing --transparent-bind in serve --help: {stdout}"
+        stdio_stdout.contains("--connect"),
+        "missing --connect in bridge-stdio --help: {stdio_stdout}"
     );
+
+    let listen_help = std::process::Command::new(env!("CARGO_BIN_EXE_subrun"))
+        .args(["bridge-listen", "--help"])
+        .output()
+        .expect("run subrun bridge-listen --help");
+    assert!(listen_help.status.success());
+    let listen_stdout = String::from_utf8(listen_help.stdout).unwrap();
+    for flag in ["--bind", "--unix-connect", "--exec", "--max-connections"] {
+        assert!(
+            listen_stdout.contains(flag),
+            "missing {flag} in bridge-listen --help: {listen_stdout}"
+        );
+    }
 }
 
 #[test]
