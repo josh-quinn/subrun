@@ -122,19 +122,34 @@ human_verification:
 
 ## Anti-Patterns Found
 
-No blockers (`0` blockers, `0` `unsafe`, `0` debt markers). Integration warnings (non-blocking, tracked in `.planning/v1.0-MILESTONE-AUDIT.md`):
-- `extensions/subrun-lm-bridge/server.js:189-243` (`buildRequestOptions`) ignores `body.response_format` and `body.max_tokens` forwarded by `VscodeLmBackend::build_request_body`, and never emits `usage` chunks (so `PooledBackend` tracks requests but `0` tokens for `vscode-lm`).
-- Resolved in convergence pass: `src/backend/pool.rs` now calls `crate::hash::sha256` directly.
-- `src/backend/pool.rs:568-584` `sticky_key_for_request` omits `model`, `tools`, and `output_format` (alias preference still takes precedence).
-- `src/backend/vscode_lm.rs:367-420` `OpenAiSseParser::parse_line` can emit a duplicate `Done` on `data: [DONE]` after `finish_reason` if invoked directly (suppressed in `VscodeLmBackend::complete` by `saw_done`).
+No blockers (`0` blockers, `0` `unsafe`, `0` debt markers, `0` integration warnings). Resolved in polish pass (`68844e1`):
+- `extensions/subrun-lm-bridge/server.js` now forwards `response_format` guidance, `max_tokens` (`options.modelOptions.max_tokens`), and `usage` token counts (`model.countTokens` with char-ratio fallback) in both SSE and JSON.
+- `src/backend/pool.rs` calls `crate::hash::sha256` directly and includes `model`, `tools`, and `output_format` in `sticky_key_for_request`.
+- `src/backend/vscode_lm.rs` guards duplicate `Done` on trailing `data: [DONE]` in `OpenAiSseParser::parse_line` and enforces loopback-only `vscode_lm.url` alongside `src/config.rs`.
 - `04-03-SUMMARY.md` noted one prior hang in `node --test`; mitigated in `scripts/smoke_phase4.sh` via `--test-timeout=15000` (not reproduced here).
 
 ## Human Verification Required
 
-### 1. Activate `extensions/subrun-lm-bridge/` in a live VS Code Copilot Chat host
-**Test:** Open VS Code with `--extensionDevelopmentPath=extensions/subrun-lm-bridge` (or install packaged `.vsix`), run `Subrun LM Bridge: Start` and `Subrun LM Bridge: Copy Bearer Token`, then run `subrun exec --backend vscode-lm --vscode-lm-token <tok> -- python3 fixtures/tool_openai.py --stream`.
-**Expected:** Live `vscode.lm` responds over `127.0.0.1` with streaming text and tool calls, rejects missing/wrong tokens with `401`, persists the token across reload via `SecretStorage`, and cancels upstream requests on disconnect.
+### 1. Activate `extensions/subrun-lm-bridge/` in a live VS Code Copilot Chat host (~5 min — Check 3.1, `ROUT-04`)
 **Why human:** No live VS Code + GitHub Copilot Chat host is available in headless verification.
+**Steps:**
+1. Launch a VS Code Extension Development Host with the bundled bridge:
+   ```bash
+   cd /Users/joshquinn/development/repos/subrun
+   code --extensionDevelopmentPath="$PWD/extensions/subrun-lm-bridge"
+   ```
+2. In the **new** `[Extension Development Host]` VS Code window, press **`Cmd + Shift + P`**, type `Subrun LM Bridge: Start`, press **Enter**.
+3. Press **`Cmd + Shift + P`**, type `Subrun LM Bridge: Copy Bearer Token`, press **Enter**.
+4. Back in Terminal, paste your token into `SUBRUN_VSCODE_LM_TOKEN` and run streaming + tool-calling tests:
+   ```bash
+   cd /Users/joshquinn/development/repos/subrun
+   read -s -p "Paste token and press Enter: " SUBRUN_VSCODE_LM_TOKEN; echo ""
+   export SUBRUN_VSCODE_LM_TOKEN
+   ./target/debug/subrun exec --backend vscode-lm -- python3 fixtures/hostile_openai.py --stream
+   ./target/debug/subrun exec --backend vscode-lm -- python3 fixtures/tool_openai.py --stream
+   ```
+5. Test reload persistence: in `[Extension Development Host]`, press **`Cmd + Shift + P`** -> `Developer: Reload Window` -> run `Subrun LM Bridge: Start` -> re-run `hostile_openai.py --stream` WITHOUT copying a new token.
+**Pass condition:** `hostile_openai.py --stream` prints a reply, `tool_openai.py --stream` prints `OK tool_openai.py ... answer=...42...`, and the same `SecretStorage` token still works after reloading VS Code.
 
 ## Gaps Summary
 

@@ -128,20 +128,90 @@ Cross-phase security warning (Phase 2 ↔ Phase 4, tracked in `.planning/v1.0-MI
 
 ## Human Verification Required
 
-### 1. Interactive `artex:local` live LLM round-trip
-**Test:** Boot unmodified `artex:local` under `subrun container --backend claude` with ephemeral Postgres, complete initial UI admin setup, and trigger `POST /api/llm/test` with only dummy `sk-subrun-local`.
-**Expected:** `artex:local` completes a live LLM call routed transparently through host `subrun` with zero real credentials in the container.
-**Why human:** Initial `artex:local` `POST /api/llm/test` returns `401` until interactive admin setup completes (only `artex-worker:local` ran headless in `02-03-SUMMARY.md`).
-
-### 2. Real Electron desktop app with `--electron`
-**Test:** Launch an Electron app via `subrun exec --backend claude --electron -- <app>`.
-**Expected:** Requests trust the ephemeral CA via `--ignore-certificate-errors-spki-list=<pin>` and succeed.
-**Why human:** Only flag generation and `openssl` SPKI parity were verified programmatically.
-
-### 3. Live `SIGINT`/`SIGTERM` Docker sidecar teardown
-**Test:** Interrupt a running `subrun container --backend claude -- kalilinux/kali-rolling:latest sleep 60` with Ctrl-C, then inspect `docker ps -a --filter 'name=subrun-'`.
-**Expected:** Zero leftover target or `subrun-net-*` sidecar containers.
+### 1. Live `SIGINT`/`SIGTERM` Docker sidecar teardown (~1 min — Check 2.3)
 **Why human:** `SidecarGuard` was unit-tested via a stub `docker` binary; interrupted teardown against the live Docker daemon was not exercised in this audit.
+**Steps:**
+1. Open Terminal and start a container under `subrun`:
+   ```bash
+   cd /Users/joshquinn/development/repos/subrun
+   ./target/debug/subrun container --backend claude -- --rm kalilinux/kali-rolling:latest sleep 60
+   ```
+2. Wait 3 seconds until you see `subrun container proxy ready`, then press **`Ctrl-C`** (`SIGINT`).
+3. Confirm zero leftover containers (must print only the header row):
+   ```bash
+   docker ps -a --filter 'name=subrun-'
+   ```
+4. Repeat for `SIGTERM`:
+   ```bash
+   ./target/debug/subrun container --backend claude -- --rm kalilinux/kali-rolling:latest sleep 60 &
+   SUBRUN_PID=$!
+   sleep 4
+   kill -TERM "$SUBRUN_PID"
+   wait "$SUBRUN_PID" || true
+   docker ps -a --filter 'name=subrun-'
+   ```
+**Pass condition:** Both `docker ps -a --filter 'name=subrun-'` commands print zero `subrun-net-*` or target containers.
+
+### 2. Real Electron desktop app with `--electron` (~3 min — Check 2.2)
+**Why human:** Only flag generation and `openssl` SPKI parity were verified programmatically.
+**Steps:**
+1. Launch an isolated VS Code Electron window via `subrun exec --electron`:
+   ```bash
+   cd /Users/joshquinn/development/repos/subrun
+   TMP_VSC="$(mktemp -d)"
+   RUST_LOG=subrun=debug ./target/debug/subrun exec --backend claude --electron -- \
+     "/Applications/Visual Studio Code.app/Contents/MacOS/Code" \
+     --user-data-dir "$TMP_VSC/user" \
+     --extensions-dir "$TMP_VSC/ext" \
+     --wait
+   ```
+2. In that new VS Code window, press **`Cmd + Shift + P`**, type `Toggle Developer Tools`, press **Enter**.
+3. Click the **Console** tab in DevTools, paste this snippet, and press **Enter**:
+   ```js
+   fetch("https://api.openai.com/v1/chat/completions", {
+     method: "POST",
+     headers: { "Authorization": "Bearer sk-subrun-local", "Content-Type": "application/json" },
+     body: JSON.stringify({ model: "gpt-4o", messages: [{ role: "user", content: "Reply with OK_ELECTRON" }] })
+   }).then(r => r.json()).then(console.log)
+   ```
+4. Close the temp VS Code window and delete the temp profile:
+   ```bash
+   rm -rf "$TMP_VSC"
+   ```
+**Pass condition:** DevTools Console prints an OpenAI JSON response containing `OK_ELECTRON` with zero TLS errors, and Terminal logs `intercepting allowlisted AI host host=api.openai.com`.
+
+### 3. Interactive `artex:local` live LLM round-trip (~6 min — Check 2.1, `CONT-04`)
+**Why human:** Initial `artex:local` `POST /api/llm/test` returns `401` until interactive admin setup completes (only `artex-worker:local` ran headless in `02-03-SUMMARY.md`).
+**Steps:**
+1. Start an ephemeral Postgres container on port `15432`:
+   ```bash
+   docker rm -f artex-pg-manual 2>/dev/null || true
+   docker run -d --rm --name artex-pg-manual \
+     -p 0.0.0.0:15432:5432 \
+     -e POSTGRES_USER=artex -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=artex \
+     postgres:16-alpine
+   ```
+2. In **Terminal 1**, start unmodified `artex:local` inside `subrun container` (leave this window open):
+   ```bash
+   cd /Users/joshquinn/development/repos/subrun
+   RUST_LOG=subrun=debug ./target/debug/subrun container --backend claude -- \
+     --rm --name artex-manual \
+     -e ARTEX_ALLOW_UNISOLATED=1 \
+     -e "ARTEX_PG_DSN=postgres://artex:smoke@host.docker.internal:15432/artex?sslmode=disable" \
+     artex:local -data /tmp/artex-manual -addr 0.0.0.0:8787 -proxy ""
+   ```
+3. In **Terminal 2**, print the OrbStack container IP and open the URL in your browser:
+   ```bash
+   ARTEX_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker ps --filter 'name=subrun-net-' --format '{{.Names}}' | head -n1)")"
+   echo "Open in browser: http://${ARTEX_IP}:8787"
+   ```
+4. In the browser UI: complete initial admin setup, open LLM settings, keep API key as `sk-subrun-local`, and click **Test LLM** (`POST /api/llm/test`).
+5. Clean up when done (press `Ctrl-C` in Terminal 1, then run in Terminal 2):
+   ```bash
+   docker rm -f artex-manual artex-pg-manual 2>/dev/null || true
+   docker ps -a --filter 'name=subrun-'
+   ```
+**Pass condition:** Browser LLM test succeeds (HTTP `200`), Terminal 1 logs `transparently intercepting allowlisted AI host`, and cleanup leaves zero `subrun-net-*` containers.
 
 ## Gaps Summary
 
@@ -151,7 +221,7 @@ Cross-phase security warning (Phase 2 ↔ Phase 4, tracked in `.planning/v1.0-MI
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `02-01..03-PLAN.md` `must_haves` + `02-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `02-01..03-PLAN.md` frontmatter
-**Automated checks:** `cargo test` (108/108), `cargo clippy --all-targets -- -D warnings` (pass), `go vet` (pass), `docker ps` leak check (empty)
+**Automated checks:** `cargo test` (110/110), `cargo clippy --all-targets -- -D warnings` (pass), `go vet` (pass), `docker ps` leak check (empty)
 **Human checks required:** 3 (`artex:local` interactive LLM test, Electron app, interrupted live container cleanup)
 
 ---

@@ -126,24 +126,79 @@ human_verification:
 
 No blockers (`0` blockers, `0` `unsafe`, `0` debt markers). Cross-phase hardening notes (tracked in `.planning/v1.0-MILESTONE-AUDIT.md`):
 - **Resolved (Phase 2 ↔ Phase 4 security seam):** `src/proxy/mitm.rs` (`handle_mitm_stream`) now enforces `is_blocked_passthrough_ip` + self-listener loop guard by default (`MitmConfig::default()`), returning `HTTP/1.1 403 Forbidden` for loopback/RFC1918/0.0.0.0/8/link-local/ULA `CONNECT` targets across both TCP MITM and `--unix-bind` / `subrun.Proxy`.
-- **INFO:** `deploy/qubes/proxyvm-redirect.sh` configures IPv4 `table ip subrun_proxy` (`iptables`) only; disable or block IPv6 egress on `sys-ai-proxy` if guests have IPv6.
+- **Resolved (IPv6 bypass guard, `68844e1`):** `deploy/qubes/proxyvm-redirect.sh` now drops guest IPv6 TCP/443 bypass traffic by default (`--ipv6-mode drop|ignore`, `table ip6 subrun_proxy_v6` / `ip6tables` `SUBRUN_PROXY_V6`).
 
 ## Human Verification Required
 
-### 1. Bare-metal Xen Qubes Topology A (`ProxyVM`)
-**Test:** On Qubes 4.2+ `sys-ai-proxy`, run `subrun serve --transparent-bind 0.0.0.0:8443` and `sudo deploy/qubes/proxyvm-redirect.sh --port 8443 --iface vif+`; send an allowlisted HTTPS request from an AppVM and probe `:8443` from a non-`vif+` interface.
-**Expected:** AppVM port-443 AI traffic terminates on `sys-ai-proxy`; non-`vif+` ingress to `:8443` is dropped.
-**Why human:** Bare-metal Xen Qubes hardware is unavailable in local macOS verification.
-
-### 2. Bare-metal Xen Qubes Topology B (`NetVM = none` + `dom0` `qrexec`)
-**Test:** Install `deploy/qubes/qubes-rpc/subrun.Proxy` on `sys-ai` and `policy/30-subrun.policy` in `dom0`; attempt `qrexec-client-vm sys-ai subrun.Proxy` from both an unlisted qube and a permitted AppVM running `subrun bridge-listen`.
-**Expected:** Unlisted qube is denied; permitted AppVM streams TLS MITM AI responses with zero credentials on guest.
-**Why human:** Requires physical Qubes `dom0` policy enforcement and `qrexec-client-vm`.
-
-### 3. Fedora/Qubes `update-ca-trust` path in `install-guest-ca.sh`
-**Test:** Run `sudo deploy/qubes/install-guest-ca.sh /path/to/subrun-ca.pem` on a Fedora/Qubes TemplateVM and verify `curl` / `python3` without `SSL_CERT_FILE`.
-**Expected:** `/etc/pki/ca-trust/source/anchors/subrun-ca.pem` is installed and trusted by `update-ca-trust extract`.
+### 1. Fedora/Qubes `update-ca-trust` path in `install-guest-ca.sh` (~3 min — Check 4.2, `QUBE-01`)
 **Why human:** Only the Debian/Kali `update-ca-certificates` branch was exercised in OrbStack containers.
+**Steps:**
+1. Copy ONLY the public `subrun-ca.pem` (never a private key) into a Fedora/Qubes TemplateVM.
+2. Run:
+   ```bash
+   sudo ./deploy/qubes/install-guest-ca.sh /path/to/subrun-ca.pem
+   ```
+3. Verify `/etc/pki/ca-trust/source/anchors/subrun-ca.pem` exists and `curl` / `python3` trust it without setting `SSL_CERT_FILE`.
+**Pass condition:** Script prints CA installed via `update-ca-trust`, exits `0`, and `curl` trusts the ephemeral leaf cert without `SSL_CERT_FILE`.
+
+### 2. Bare-metal Xen Qubes Topology A (`ProxyVM`) (~7 min — Check 4.1, `QUBE-01`)
+**Why human:** Bare-metal Xen Qubes hardware is unavailable in local macOS verification.
+**Steps:**
+1. In `sys-ai-proxy` Terminal 1, start `subrun serve`:
+   ```bash
+   subrun serve \
+     --backend claude \
+     --ca-dir /var/lib/subrun/ca \
+     --bind 127.0.0.1:8787 \
+     --mitm-bind 127.0.0.1:8788 \
+     --transparent-bind 0.0.0.0:8443
+   ```
+2. In `sys-ai-proxy` Terminal 2, apply the firewall rules (IPv4 redirect + default IPv6 port-443 drop):
+   ```bash
+   sudo ./deploy/qubes/proxyvm-redirect.sh --port 8443 --iface vif+
+   ```
+3. Attach a guest AppVM (with `subrun-ca.pem` installed) to `sys-ai-proxy` as its NetVM and run:
+   ```bash
+   curl -sS https://api.openai.com/v1/chat/completions \
+     -H "Authorization: Bearer sk-subrun-local" \
+     -H "Content-Type: application/json" \
+     -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Reply with OK_QUBES_A"}]}'
+   ```
+4. Clean up rules when finished:
+   ```bash
+   sudo ./deploy/qubes/proxyvm-redirect.sh --flush
+   ```
+**Pass condition:** AppVM receives `OK_QUBES_A` with only `sk-subrun-local` on the guest; non-`vif+` ingress to `:8443` is dropped; IPv6 port-443 bypass is dropped.
+
+### 3. Bare-metal Xen Qubes Topology B (`NetVM = none` + `dom0` `qrexec`) (~5 min — Check 4.1, `QUBE-01`)
+**Why human:** Requires physical Qubes `dom0` policy enforcement and `qrexec-client-vm`.
+**Steps:**
+1. In trusted `sys-ai`, run `subrun serve --backend claude --ca-dir /var/lib/subrun/ca --bind 127.0.0.1:8787 --mitm-bind 127.0.0.1:8788` and install the RPC endpoint:
+   ```bash
+   sudo install -m 0755 deploy/qubes/qubes-rpc/subrun.Proxy /etc/qubes-rpc/subrun.Proxy
+   ```
+2. In `dom0`, install the default-deny policy and add one explicit allow line above `deny`:
+   ```bash
+   sudo install -m 0644 deploy/qubes/policy/30-subrun.policy /etc/qubes/policy.d/30-subrun.policy
+   # Edit /etc/qubes/policy.d/30-subrun.policy to add above the deny line:
+   # subrun.Proxy * untrusted-dev sys-ai allow
+   ```
+3. In `untrusted-dev` (`NetVM = none`, `subrun-ca.pem` installed), run:
+   ```bash
+   subrun bridge-listen \
+     --bind 127.0.0.1:8788 \
+     --max-connections 64 \
+     --exec "qrexec-client-vm sys-ai subrun.Proxy"
+   ```
+4. In a second terminal inside `untrusted-dev`, send a request via `HTTPS_PROXY=http://127.0.0.1:8788`:
+   ```bash
+   HTTPS_PROXY=http://127.0.0.1:8788 curl -sS https://api.openai.com/v1/chat/completions \
+     -H "Authorization: Bearer sk-subrun-local" \
+     -H "Content-Type: application/json" \
+     -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Reply with OK_QUBES_B"}]}'
+   ```
+5. Verify denial from any unlisted qube: `qrexec-client-vm sys-ai subrun.Proxy` fails with permission denied.
+**Pass condition:** Unlisted qube is denied by `dom0`; permitted `untrusted-dev` returns `OK_QUBES_B` with zero credentials on guest.
 
 ## Gaps Summary
 
