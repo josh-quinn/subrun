@@ -61,6 +61,7 @@ fn sidecar_docker_args_scope_net_admin_and_dnat_cleanly() {
         ".ssh",
         ".config",
         "OPENAI_API_KEY",
+        "CODEX_API_KEY",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
@@ -105,6 +106,7 @@ fn target_docker_args_isolate_netns_ca_mounts_keys_and_name() {
         )
     );
     assert!(argv.contains(&format!("OPENAI_API_KEY={DUMMY_API_KEY}")));
+    assert!(argv.contains(&format!("CODEX_API_KEY={DUMMY_API_KEY}")));
     assert!(argv.contains(&format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}")));
     assert!(argv.contains(&format!("GEMINI_API_KEY={DUMMY_API_KEY}")));
     assert!(argv.contains(&"SSL_CERT_FILE=/etc/subrun-ca-bundle.pem".to_owned()));
@@ -200,6 +202,7 @@ fn validate_target_docker_args_rejects_pre_image_bypasses_and_allows_post_image_
     // Bare -e / --env and non-dummy KEY=val overrides for all 4 protected keys.
     for key in [
         "OPENAI_API_KEY",
+        "CODEX_API_KEY",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",

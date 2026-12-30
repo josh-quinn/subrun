@@ -93,6 +93,7 @@ pub fn build_rootless_exec_plan(
 
     let env = vec![
         ("OPENAI_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
+        ("CODEX_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
         ("ANTHROPIC_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
         ("GEMINI_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
         ("GOOGLE_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
@@ -194,6 +195,8 @@ pub fn build_rootless_container_docker_args(
         format!("{merged}:/etc/ssl/certs/ca-certificates.crt:ro"),
         "-e".to_owned(),
         format!("OPENAI_API_KEY={DUMMY_API_KEY}"),
+        "-e".to_owned(),
+        format!("CODEX_API_KEY={DUMMY_API_KEY}"),
         "-e".to_owned(),
         format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}"),
         "-e".to_owned(),

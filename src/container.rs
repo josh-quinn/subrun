@@ -450,6 +450,8 @@ pub fn build_target_docker_args(
         "-e".to_owned(),
         format!("OPENAI_API_KEY={DUMMY_API_KEY}"),
         "-e".to_owned(),
+        format!("CODEX_API_KEY={DUMMY_API_KEY}"),
+        "-e".to_owned(),
         format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}"),
         "-e".to_owned(),
         format!("GEMINI_API_KEY={DUMMY_API_KEY}"),

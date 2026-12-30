@@ -975,6 +975,14 @@ fn f13_f14_tier1_gemini_env_container_host_gateway_and_ipv6_drop() {
         .into_iter()
         .collect();
     assert_eq!(
+        full_env.get("OPENAI_API_KEY").map(String::as_str),
+        Some(DUMMY_API_KEY)
+    );
+    assert_eq!(
+        full_env.get("CODEX_API_KEY").map(String::as_str),
+        Some(DUMMY_API_KEY)
+    );
+    assert_eq!(
         full_env.get("GEMINI_API_KEY").map(String::as_str),
         Some(DUMMY_API_KEY)
     );
@@ -995,6 +1003,10 @@ fn f13_f14_tier1_gemini_env_container_host_gateway_and_ipv6_drop() {
         mitm_env.get("GOOGLE_API_KEY").map(String::as_str),
         Some(DUMMY_API_KEY)
     );
+    assert_eq!(
+        mitm_env.get("CODEX_API_KEY").map(String::as_str),
+        Some(DUMMY_API_KEY)
+    );
 
     let sidecar_args = build_sidecar_docker_args("subrun-net-1", "alpine:3.21", 8443);
     assert!(sidecar_args.contains(&"--add-host=host.docker.internal:host-gateway".to_owned()));
@@ -1008,6 +1020,7 @@ fn f13_f14_tier1_gemini_env_container_host_gateway_and_ipv6_drop() {
         &["alpine:3.21".to_owned()],
     );
     assert!(target_args.contains(&format!("GOOGLE_API_KEY={DUMMY_API_KEY}")));
+    assert!(target_args.contains(&format!("CODEX_API_KEY={DUMMY_API_KEY}")));
 
     let rootless_args = build_rootless_container_docker_args(
         "subrun-target-2",
@@ -1020,4 +1033,5 @@ fn f13_f14_tier1_gemini_env_container_host_gateway_and_ipv6_drop() {
     .unwrap();
     assert!(rootless_args.contains(&"--add-host=host.docker.internal:host-gateway".to_owned()));
     assert!(rootless_args.contains(&format!("GOOGLE_API_KEY={DUMMY_API_KEY}")));
+    assert!(rootless_args.contains(&format!("CODEX_API_KEY={DUMMY_API_KEY}")));
 }

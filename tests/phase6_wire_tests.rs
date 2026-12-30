@@ -405,3 +405,68 @@ fn reasoning_vault_and_response_store_enforce_bounds_ttl_and_lru() {
     assert!(store.get_at("r2", base + Duration::from_secs(4)).is_none());
     assert!(store.get_at("r1", base + Duration::from_secs(65)).is_none());
 }
+
+#[tokio::test]
+async fn openai_responses_ignores_unknown_input_item_types_like_additional_tools() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let backend = Arc::new(RecordingBackend {
+        seen: Arc::clone(&seen),
+        reply_text: "CODEX_OK".to_owned(),
+        emit_tool: false,
+        emit_sig: None,
+    });
+    let app = build_router_with_telemetry(backend, BackendId::Claude, None, None);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "model": "gpt-4o",
+                        "input": [
+                            { "type": "additional_tools", "tools": [] },
+                            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Reply CODEX_OK" }] }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    assert_eq!(body["output"][0]["content"][0]["text"], "CODEX_OK");
+
+    {
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].messages.len(), 1);
+        assert_eq!(recorded[0].messages[0].content, "Reply CODEX_OK");
+    }
+
+    // Non-object entries in `input` remain rejected with 400.
+    let bad = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "model": "gpt-4o",
+                        "input": ["not-an-object"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
