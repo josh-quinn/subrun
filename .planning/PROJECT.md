@@ -16,10 +16,10 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 - ✓ Live streaming & non-streaming delegation to unmodified `claude -p`, `copilot --acp`, and `agy acp`, plus HTTP forwarding to a local VS Code `vscode.lm` bridge — v0.1
 - ✓ `subrun exec` launcher (with `--mitm-only`) and `subrun serve` persistent daemon printing container/ProxyVM setup — v0.1
 - ✓ Automated test suite (13 tests, `clippy -D warnings` clean) and 3 live-verified hostile hardcoded-URL fixtures (`hostile_openai.py`, `hostile_anthropic.py`, `hostile_node.mjs`) — v0.1
-- ✓ Full OpenAI & Anthropic multi-turn tool calling (`tools`, `tool_choice`, `tool_calls`/`tool_use`, `role: "tool"`/`tool_result`), dual MCP + XML `<tool_call>` bridging (`--tool-bridge auto|mcp|xml`), structured JSON outputs, and 23/23 live `--mitm-only` smoke passes on `claude`, `copilot --acp`, and `agy acp` (41 tests, 0 clippy warnings) — Phase 1
-- ✓ Pure-Rust transparent TLS SNI listener (`--transparent-bind`), `subrun container` netns sidecar (`iptables` port-443 DNAT + hardened docker-arg isolation + guaranteed teardown), macOS Tier 3 hooks (`NODE_OPTIONS`, chained Python `sitecustomize.py`, `--electron` SPKI pin), and live OrbStack verification of static Go (`Proxy: nil`) + static Rust (`no_proxy()`) in Kali plus unmodified `artex-worker:local` & `artex:local` (62 tests, 0 clippy warnings, 0 leaked sidecars) — Phase 2
-- ✓ JSON config & model aliasing (`--config`, `--pool`), session-sticky `fill-first` `PooledBackend` with rolling `5h`/`7d` `>= 90%` quota shedding & strict pre-stream failover (HTTP `429` + `Retry-After`), rolling SHA-256 prefix-hash warm delta sessions on both `AcpBackend` & persistent `ClaudeCliBackend` (`--input-format stream-json`), and zero-dep loopback VS Code extension (`extensions/subrun-lm-bridge/`) verified live across `claude`/`copilot`/`agy` + Rust-to-Node contract tests (87 Rust + 6 Node tests, 0 clippy warnings) — Phase 3
-- ✓ Structured TLS pinning / `webpki-roots` diagnostics (`TlsDiagnostics`, `WARN` remediation + bounded `GET /healthz` counters), zero-crate boundary transports (`subrun bridge-stdio`, `subrun bridge-listen`, `subrun serve --unix-bind`), and fail-closed `deploy/qubes/` ProxyVM + `qrexec` + multi-distro guest CA kit verified live on macOS + OrbStack Kali/`netshoot` (107 Rust + 6 Node tests, 0 clippy warnings, 0 leaked containers/sockets) — Phase 4
+- ✓ Full OpenAI & Anthropic multi-turn tool calling (`tools`, `tool_choice`, `tool_calls`/`tool_use`, `role: "tool"`/`tool_result`), dual MCP + XML `<tool_call>` bridging (`--tool-bridge auto|mcp|xml`), structured JSON outputs, dynamic alias-backed `/v1/models`, and live passes on 23/23 fixtures plus unmodified `llm`, `mods`, and `aichat` — v1.0 (Phase 1 `passed`)
+- ✓ Pure-Rust transparent TLS SNI listener (`--transparent-bind`), `subrun container` netns sidecar (`iptables` port-443 DNAT + hardened docker-arg isolation + live `SIGINT`/`SIGTERM` teardown), macOS Tier 3 hooks (`NODE_OPTIONS`, chained Python `sitecustomize.py`, `--electron` leaf SPKI pin + Electron CORS), and live OrbStack verification of static Go (`Proxy: nil`) + static Rust (`no_proxy()`) in Kali, live macOS VS Code Electron interception, and unmodified `artex-worker:local` + full `artex:local` `/api/llm/test` (`api.anthropic.com`, `200` `OK`) — v1.0 (Phase 2 `passed`)
+- ✓ JSON config & model aliasing (`--config`, `--pool`, loopback-only `vscode_lm.url`), session-sticky `fill-first` `PooledBackend` with rolling `5h`/`7d` `>= 90%` quota shedding & strict pre-stream failover (HTTP `429` + `Retry-After`), rolling SHA-256 prefix-hash warm delta sessions on both `AcpBackend` & persistent `ClaudeCliBackend` (`--input-format stream-json`), and zero-dep loopback VS Code extension (`extensions/subrun-lm-bridge/`) verified live inside VS Code + GitHub Copilot Chat (`SecretStorage` reload persistence, streaming text, 2-turn tool calling, `response_format`/`max_tokens`/`usage`) — v1.0 (Phase 3 `passed`)
+- ✓ Structured TLS pinning / `webpki-roots` diagnostics (`TlsDiagnostics`, `WARN` remediation + bounded `GET /healthz` counters), non-AI `CONNECT` MITM SSRF guard (`HTTP/1.1 403 Forbidden`), zero-crate boundary transports (`subrun bridge-stdio`, `subrun bridge-listen`, `subrun serve --unix-bind`), and fail-closed `deploy/qubes/` ProxyVM (IPv4 redirect + default IPv6 TCP/443 drop) + `qrexec` + multi-distro guest CA kit verified on macOS + OrbStack Kali/`netshoot` (`111` Rust + `8` Node tests, `0` clippy warnings, `0` unsafe) — v1.0 (Phase 4 shipped; bare-metal Xen Qubes hardware deferred)
 
 ### Active
 
@@ -50,15 +50,15 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
-| Rust single-crate hexagonal architecture (`Shape A`) | Exhaustive `enum` state machines (`StreamPhase`, `CanonicalEvent`), memory-safe MITM boundary (`tokio-rustls`), single static binary for macOS/Docker/Qubes | ✓ Good (v0.1 shipped, 13/13 tests, live verified) |
-| Unified `axum::Router` for Tier 1 HTTP & Tier 2 decrypted `CONNECT` | Eliminates duplicate protocol handlers vs. separate `hudsucker` middleware | ✓ Good |
-| Dual backend: Persistent CLI/ACP + VS Code `vscode.lm` | Broadest multi-subscription coverage without breaking provider ToS | ✓ Good (`claude`, `copilot`, `agy` live verified; `vscode.lm` live check pending) |
+| Rust single-crate hexagonal architecture (`Shape A`) | Exhaustive `enum` state machines (`StreamPhase`, `CanonicalEvent`), memory-safe MITM boundary (`tokio-rustls`), single static binary for macOS/Docker/Qubes | ✓ Good (v1.0 shipped, 111 Rust + 8 Node tests, 0 unsafe, 0 new Cargo deps) |
+| Unified `axum::Router` for Tier 1 HTTP & Tier 2 decrypted `CONNECT` | Eliminates duplicate protocol handlers vs. separate `hudsucker` middleware | ✓ Good (also serves Tier 2b transparent SNI & `--unix-bind` + Electron CORS) |
+| Dual backend: Persistent CLI/ACP + VS Code `vscode.lm` | Broadest multi-subscription coverage without breaking provider ToS | ✓ Good (`claude`, `copilot`, `agy`, and live VS Code Copilot Chat all verified) |
 | `claude -p --setting-sources ""` instead of `--bare` | `--bare` drops Claude subscription OAuth; `--setting-sources ""` skips user hooks while keeping subscription login | ✓ Good |
-| Local GSD Core install for Claude + Copilot + Antigravity (`full`) | Enables session handoffs across all 3 subscriptions without mutating global `~/.claude` or `~/.gemini` configs | — Pending first cross-session handoff |
+| Local GSD Core install for Claude + Copilot + Antigravity (`full`) | Enables session handoffs across all 3 subscriptions without mutating global `~/.claude` or `~/.gemini` configs | ✓ Good (drove v1.0 phases 1–4 + audit + archive) |
 
 ## Evolution
 
 This document evolves at phase transitions and milestone boundaries. After each phase, move shipped items from Active to Validated, update Key Decisions with outcomes, and check Constraints against reality.
 
 ---
-*Last updated: 2026-12-29 after GSD Core onboarding (v0.1 baseline)*
+*Last updated: 2026-12-30 after v1.0 milestone completion*

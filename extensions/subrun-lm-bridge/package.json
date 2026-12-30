@@ -2,7 +2,7 @@
   "name": "subrun-lm-bridge",
   "displayName": "Subrun LM Bridge",
   "description": "Zero-dependency loopback HTTP bridge exposing vscode.lm models to subrun with bearer-token authentication.",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "publisher": "subrun-local",
   "engines": {
     "vscode": "^1.95.0"
