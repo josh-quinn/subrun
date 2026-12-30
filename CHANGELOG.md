@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - **TLS Diagnostics:** 65/35 split with interactive category filter chips, embedded `#0D1117` remediation command box + `Copy Fix`, and right-hand `CA Trust & Interception` panel.
   - **Config & Aliases:** Mono path chip, icon-paired `Reload` / `Validate & Save` CTAs, dark inset fieldsets, `+ Add Alias`, and atomic-save footer notice.
   - **Hybrid Pre-Routing:** 65/35 split with 3-step horizontal routing pipeline, 2×4 specification grid, and right-hand `Pre-Route Policy & Guardrails` panel.
+- **Public-Facing README Overhaul:** Rewrote `README.md` around problem-to-solution adoption, official local client routing, verifiable security mechanics, and dark/light Control Plane UI hero screenshots (`docs/assets/control-plane-{dark,light}.png`).
 
 ### Fixed
 - **macOS Loopback 413 Test Determinism:** Fixed `extensions/subrun-lm-bridge/test/server.test.mjs` to write `MAX_BODY_BYTES + 1 byte` instead of 17 full 1 MiB chunks, eliminating intermittent macOS TCP `RST` + swallowed `ECONNRESET` 15s test timeouts.
