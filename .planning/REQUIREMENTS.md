@@ -42,9 +42,9 @@
 
 ### Google Stitch Control-Plane UX & UI Redesign (Phase 11)
 
-- [ ] **UX-01**: Lock GSD UI design contract (`.planning/phases/11-google-stitch-control-plane-ux-ui-redesign/11-UI-SPEC.md` via `ui-phase` + `taste-design` + `design-critique`) and generate/iterate high-craft screens in a Google Stitch project using Stitch MCP (`stitch::generate-design`, `stitch::manage-design-system`) covering live traffic inspector, pool/quota controls, TLS diagnostics, hybrid pre-routing, and config/alias editor.
-- [ ] **UX-02**: Implement the Stitch-approved UX/UI in single-binary embedded `src/ui/` assets (`include_str!`) while preserving every Phase 5 security invariant (loopback-only bind, 256-bit CSPRNG token, strict `script-src 'self'; style-src 'self'` CSP, zero `unsafe`, metadata-only inspector, keyboard + WCAG 2.2 AA accessibility).
-- [ ] **UX-03**: Pass GSD 6-pillar visual & accessibility audit (`ui-review` + `accessibility-audit` + live headless Chromium screenshots across desktop and narrow viewports) documented in `.planning/phases/11-google-stitch-control-plane-ux-ui-redesign/11-UI-REVIEW.md`.
+- [x] **UX-01**: Lock GSD UI design contract (`.planning/phases/11-google-stitch-control-plane-ux-ui-redesign/11-UI-SPEC.md` via `ui-phase` + `taste-design` + `design-critique`) and generate/iterate high-craft screens in a Google Stitch project using Stitch MCP (`stitch::generate-design`, `stitch::manage-design-system`) covering live traffic inspector, pool/quota controls, TLS diagnostics, hybrid pre-routing, and config/alias editor.
+- [x] **UX-02**: Implement the Stitch-approved UX/UI in single-binary embedded `src/ui/` assets (`include_str!`) while preserving every Phase 5 security invariant (loopback-only bind, 256-bit CSPRNG token, strict `script-src 'self'; style-src 'self'` CSP, zero `unsafe`, metadata-only inspector, keyboard + WCAG 2.2 AA accessibility).
+- [x] **UX-03**: Pass GSD 6-pillar visual & accessibility audit (`ui-review` + `accessibility-audit` + live headless Chromium screenshots across desktop and narrow viewports) documented in `.planning/phases/11-google-stitch-control-plane-ux-ui-redesign/11-UI-REVIEW.md`.
 
 ### Human-Grade Documentation Overhaul (Phase 12)
 
@@ -93,9 +93,9 @@
 | AUD-01 | Phase 10 | Complete |
 | AUD-02 | Phase 10 | Complete |
 | AUD-03 | Phase 10 | Complete |
-| UX-01 | Phase 11 | Pending |
-| UX-02 | Phase 11 | Pending |
-| UX-03 | Phase 11 | Pending |
+| UX-01 | Phase 11 | Complete |
+| UX-02 | Phase 11 | Complete |
+| UX-03 | Phase 11 | Complete |
 | DOC-01 | Phase 12 | Pending |
 | DOC-02 | Phase 12 | Pending |
 | DOC-03 | Phase 12 | Pending |

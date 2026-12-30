@@ -598,3 +598,79 @@ async fn ui_config_editor_masks_token_validates_loopback_and_pings_vscode_lm() {
     assert_eq!(ping_json["ok"], true);
     assert!(ping_json["detail"].as_str().unwrap().contains("1 model(s)"));
 }
+
+#[tokio::test]
+async fn ui_stitch_assets_preserve_strict_csp_airgap_and_accessibility_landmarks() {
+    let temp = TempDir::new().unwrap();
+    let (state, _, _) = make_ui_state(
+        &temp,
+        "http://127.0.0.1:4000/v1/chat/completions".to_owned(),
+        None,
+    );
+    let ui_router = build_ui_router(state);
+
+    let html_resp = ui_router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::HOST, "127.0.0.1:8789")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(html_resp.status(), StatusCode::OK);
+    let html = String::from_utf8(
+        to_bytes(html_resp.into_body(), 256 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+
+    // Air-gapped CSP invariants: zero external CDN fetches, zero inline handlers, zero inline styles.
+    assert!(!html.contains("https://"));
+    assert!(!html.contains("href=\"http://"));
+    assert!(!html.contains("src=\"http://"));
+    assert!(!html.contains("onclick="));
+    assert!(!html.contains("style=\""));
+
+    // Option 2 Left Rail + Master-Detail landmarks & 5 workspace panels present.
+    for required in [
+        "class=\"skip-link\"",
+        "role=\"tablist\"",
+        "id=\"view-traffic\"",
+        "id=\"view-pool\"",
+        "id=\"view-tls\"",
+        "id=\"view-config\"",
+        "id=\"view-hybrid\"",
+        "id=\"inspectorBody\"",
+        "id=\"cfgFormPane\"",
+    ] {
+        assert!(html.contains(required), "dashboard.html missing {required}");
+    }
+
+    let js_resp = ui_router
+        .oneshot(
+            Request::builder()
+                .uri("/assets/app.js")
+                .header(header::HOST, "127.0.0.1:8789")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(js_resp.status(), StatusCode::OK);
+    let js = String::from_utf8(
+        to_bytes(js_resp.into_body(), 256 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    // Never regress to query-string token auth or EventSource URL token exposure.
+    assert!(!js.contains("EventSource"));
+    assert!(!js.contains("?token="));
+    assert!(js.contains("Authorization: `Bearer ${token}`"));
+}

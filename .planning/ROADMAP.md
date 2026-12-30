@@ -85,7 +85,7 @@
 | 8. Advanced Interception (Rootless Linux & macOS Tier 5) | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 9. Feature Audit & Deep Research | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 10. Full Security & Deployment Audit | v2.0 | 1/1 | Complete | 2026-12-30 |
-| 11. Google Stitch Control-Plane UX & UI Redesign | v2.0 | 0/0 | Not started | - |
+| 11. Google Stitch Control-Plane UX & UI Redesign | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 12. Human-Grade Documentation Overhaul | v2.0 | 0/0 | Not started | - |
 
 ### Phase 9: Feature Audit & Deep Research
@@ -128,10 +128,10 @@ Plans:
   1. A Google Stitch project exists with generated and refined desktop/narrow screens and a semantic `DESIGN.md` / `11-UI-SPEC.md` design contract covering all live control-plane workflows (traffic inspector, pool/quota controls, hybrid pre-routing, TLS diagnostics, config/alias editor, backend ping).
   2. The redesigned UI compiles into the single `subrun` binary via `include_str!` with strict `script-src 'self'; style-src 'self'` CSP, zero `unsafe`, intact CSPRNG auth + loopback CSRF checks, and metadata-only default telemetry.
   3. `11-UI-REVIEW.md` passes GSD's 6-pillar visual audit and WCAG 2.2 AA accessibility checks verified against live headless Chromium screenshots.
-**Plans:** 0 plans
+**Plans:** 1 plan
 
 Plans:
-- [ ] TBD (run `/gsd-plan-phase 11` after `ui-phase 11`)
+- [x] 11-UI-SPEC.md + DESIGN.md — Google Stitch project (`6895251260321712704`), 3 generated options, Option 2 (Left Rail + Master-Detail Observatory) implemented in `src/ui/` and verified in `11-UI-REVIEW.md`
 
 ### Phase 12: Human-Grade Documentation Overhaul
 

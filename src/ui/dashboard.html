@@ -4,95 +4,389 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>subrun — Local Control Plane</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='3' width='20' height='18' rx='4' fill='%230d1117' stroke='%232dd4bf' stroke-width='2'/%3E%3Cpath d='M7 9l3 3-3 3M12.5 15H17' fill='none' stroke='%232dd4bf' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/assets/app.css" />
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span>subrun</span>
-      <span id="versionPill" class="pill">v2</span>
-      <span id="ssePill" class="pill"><span id="sseDot" class="dot"></span><span id="sseText">connecting</span></span>
-    </div>
-    <div class="row">
-      <span id="portsPill" class="pill">HTTP :- · MITM :-</span>
-      <button id="refreshBtn" type="button">Refresh</button>
-      <button id="pingAllBtn" class="primary" type="button">Ping Backends</button>
-    </div>
-  </header>
+  <a class="skip-link" href="#mainContent">Skip to main content</a>
+  <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
 
-  <main>
-    <div id="authBanner" class="auth-banner">
-      <strong>Control-plane token required:</strong>
-      <input id="tokenInput" class="token-input" type="password" placeholder="Paste session token from subrun serve" />
-      <button id="tokenSaveBtn" class="primary" type="button">Unlock</button>
-    </div>
-
-    <div class="kpis">
-      <div class="kpi"><div class="label">Total Requests</div><div id="kpiReqs" class="val">0</div></div>
-      <div class="kpi"><div class="label">Active Streams</div><div id="kpiActive" class="val">0</div></div>
-      <div class="kpi"><div class="label">Tokens (In / Out)</div><div id="kpiTokens" class="val">0 / 0</div></div>
-      <div class="kpi"><div class="label">Sticky Sessions</div><div id="kpiSticky" class="val">0</div></div>
-      <div class="kpi"><div class="label">TLS Alerts</div><div id="kpiTls" class="val">0</div></div>
-    </div>
-
-    <div class="grid-2">
-      <section class="card">
-        <div class="card-head">
-          <h2>Subscription Pool &amp; Quotas</h2>
-          <button id="unpinBtn" type="button">Unpin</button>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="Control plane navigation">
+      <div class="sidebar-brand">
+        <div class="brand-lockup">
+          <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="1.8" />
+            <path d="M7 9l3 3-3 3M12.5 15H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="brand-name">subrun</span>
         </div>
-        <div id="poolList" class="pool-list"></div>
-        <div id="poolMsg" class="status-line"></div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>TLS Diagnostics</h2>
-          <span id="tlsSummary" class="muted">0 failures</span>
-        </div>
-        <div id="tlsList" class="tls-scroll"></div>
-      </section>
-    </div>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>Live Request &amp; Tool-Call Inspector <span class="muted">(metadata-only — zero prompt or key capture)</span></h2>
-        <div class="row">
-          <input id="filterInput" type="text" placeholder="Filter model, backend, tool..." />
-          <button id="clearFeedBtn" type="button">Clear View</button>
-        </div>
+        <span id="versionPill" class="pill mono">v2</span>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>Protocol</th>
-              <th>Model</th>
-              <th>Backend</th>
-              <th>Status</th>
-              <th>Latency</th>
-              <th>Tokens</th>
-              <th>Tools / Notes</th>
-            </tr>
-          </thead>
-          <tbody id="reqBody"></tbody>
-        </table>
-      </div>
-    </section>
 
-    <section class="card">
-      <div class="card-head">
-        <h2>Config &amp; Model Aliases <span id="configPathLabel" class="muted"></span></h2>
-        <div class="row">
-          <button id="reloadCfgBtn" type="button">Reload</button>
-          <button id="saveCfgBtn" class="primary" type="button">Validate &amp; Save config.json</button>
+      <nav class="nav-list" role="tablist" aria-label="Workspace sections" aria-orientation="vertical">
+        <button id="tab-traffic" class="nav-item active" type="button" role="tab" aria-selected="true" aria-controls="view-traffic" data-view="traffic">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path d="M3 10h3l2-5 4 10 2-5h3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Live Traffic</span>
+          <span id="navTrafficCount" class="nav-badge mono">0</span>
+        </button>
+
+        <button id="tab-pool" class="nav-item" type="button" role="tab" aria-selected="false" aria-controls="view-pool" data-view="pool" tabindex="-1">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <rect x="3" y="4" width="14" height="4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <rect x="3" y="12" width="14" height="4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+          <span>Pool &amp; Quotas</span>
+          <span id="navPoolCount" class="nav-badge mono">0</span>
+        </button>
+
+        <button id="tab-tls" class="nav-item" type="button" role="tab" aria-selected="false" aria-controls="view-tls" data-view="tls" tabindex="-1">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path d="M10 2.5L4 5v4.5c0 3.7 2.5 6.8 6 8 3.5-1.2 6-4.3 6-8V5l-6-2.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+          </svg>
+          <span>TLS Diagnostics</span>
+          <span id="navTlsCount" class="nav-badge mono">0</span>
+        </button>
+
+        <button id="tab-config" class="nav-item" type="button" role="tab" aria-selected="false" aria-controls="view-config" data-view="config" tabindex="-1">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path d="M4 6h12M4 10h12M4 14h12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <circle cx="8" cy="6" r="1.6" fill="currentColor" />
+            <circle cx="13" cy="10" r="1.6" fill="currentColor" />
+            <circle cx="9" cy="14" r="1.6" fill="currentColor" />
+          </svg>
+          <span>Config &amp; Aliases</span>
+        </button>
+
+        <button id="tab-hybrid" class="nav-item" type="button" role="tab" aria-selected="false" aria-controls="view-hybrid" data-view="hybrid" tabindex="-1">
+          <svg class="nav-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <circle cx="5" cy="10" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="15" cy="5.5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="15" cy="14.5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <path d="M7.2 9.2l5.6-2.8M7.2 10.8l5.6 2.8" fill="none" stroke="currentColor" stroke-width="1.5" />
+          </svg>
+          <span>Hybrid Pre-Routing</span>
+          <span id="navHybridState" class="nav-badge mono">off</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="ssePill" class="sse-card" aria-live="polite">
+          <span class="sse-label">
+            <span id="sseDot" class="dot"></span>
+            <span id="sseText">connecting</span>
+          </span>
+          <span class="mono muted-xs">SSE</span>
         </div>
+
+        <div class="listeners-card">
+          <div class="listeners-title">Listeners</div>
+          <div id="portsPill" class="listeners-value mono">HTTP :- · MITM :-</div>
+        </div>
+
+        <button id="themeToggleBtn" class="theme-btn" type="button" aria-label="Switch color theme">
+          <span>Theme</span>
+          <span id="themeLabel" class="mono">Dark</span>
+        </button>
       </div>
-      <textarea id="cfgEditor" spellcheck="false"></textarea>
-      <div id="cfgMsg" class="status-line"></div>
-    </section>
-  </main>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menuBtn" class="icon-btn mobile-only" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="sidebar">
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+              <path d="M3 5h14M3 10h14M3 15h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+          </button>
+          <h1 id="viewTitle" class="page-title">Live Traffic &amp; Inspector</h1>
+          <span class="privacy-pill">
+            <span class="dot ok" aria-hidden="true"></span>
+            <span>Metadata-only telemetry</span>
+          </span>
+        </div>
+
+        <div class="topbar-actions">
+          <label class="sr-only" for="filterInput">Filter requests by model, backend, or tool</label>
+          <input id="filterInput" class="search-input" type="text" placeholder="Filter model, backend, tool..." />
+
+          <label class="sr-only" for="protocolFilter">Filter by wire protocol</label>
+          <select id="protocolFilter" class="select-input">
+            <option value="">All Protocols</option>
+            <option value="openai_chat">OpenAI Chat</option>
+            <option value="openai_responses">OpenAI Responses</option>
+            <option value="anthropic_messages">Anthropic</option>
+            <option value="gemini_generate">Gemini</option>
+          </select>
+
+          <button id="refreshBtn" type="button">Refresh</button>
+          <button id="pingAllBtn" class="primary" type="button">Ping Backends</button>
+        </div>
+      </header>
+
+      <main id="mainContent" class="main-content" tabindex="-1">
+        <form id="authBanner" class="auth-banner" autocomplete="off">
+          <div class="auth-copy">
+            <strong>Control-plane session token required</strong>
+            <span class="muted">Paste the 64-character token printed by <code>subrun serve --ui</code>.</span>
+          </div>
+          <div class="auth-controls">
+            <label class="sr-only" for="tokenInput">Control-plane session token</label>
+            <input id="tokenInput" class="token-input" type="password" autocomplete="off" placeholder="Paste session token from subrun serve" />
+            <button id="tokenSaveBtn" class="primary" type="submit">Unlock</button>
+          </div>
+        </form>
+
+        <section class="telemetry-strip" aria-label="Live operational summary">
+          <div class="kpi-row">
+            <div class="kpi">
+              <div class="kpi-label">Total Requests</div>
+              <div class="kpi-val-wrap">
+                <span id="kpiReqs" class="kpi-val mono">0</span>
+                <span id="kpiErrSub" class="kpi-sub mono">0 errors</span>
+              </div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Active Streams</div>
+              <div id="kpiActive" class="kpi-val mono">0</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Tokens In / Out</div>
+              <div id="kpiTokens" class="kpi-val mono">0 / 0</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Sticky Sessions</div>
+              <div id="kpiSticky" class="kpi-val mono">0</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">TLS Alerts</div>
+              <div id="kpiTls" class="kpi-val mono">0</div>
+            </div>
+          </div>
+
+          <div id="healthStrip" class="health-strip" aria-label="Backend health overview"></div>
+        </section>
+
+        <!-- VIEW 1: LIVE TRAFFIC & MASTER-DETAIL INSPECTOR -->
+        <section id="view-traffic" class="view-panel active" role="tabpanel" aria-labelledby="tab-traffic">
+          <div class="master-detail">
+            <div class="card master-card">
+              <div class="card-head">
+                <div class="card-title-group">
+                  <h2>Request Stream</h2>
+                  <span id="streamCountBadge" class="pill mono">0</span>
+                </div>
+                <div class="row">
+                  <label class="check-inline">
+                    <input id="errorsOnlyToggle" type="checkbox" />
+                    <span>Errors only</span>
+                  </label>
+                  <button id="clearFeedBtn" type="button">Clear View</button>
+                </div>
+              </div>
+
+              <div id="reqTableWrap" class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Time</th>
+                      <th scope="col">Protocol</th>
+                      <th scope="col">Model</th>
+                      <th scope="col">Backend</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Latency</th>
+                      <th scope="col">Tokens</th>
+                    </tr>
+                  </thead>
+                  <tbody id="reqBody"></tbody>
+                </table>
+              </div>
+              <div id="reqEmptyState" class="empty-state empty-box" hidden></div>
+            </div>
+
+            <aside class="card inspector-card" aria-label="Request metadata inspector">
+              <div class="card-head">
+                <h2>Request Inspector</h2>
+                <button id="copyReqBtn" type="button" disabled>Copy Summary</button>
+              </div>
+              <div id="inspectorBody" class="inspector-body"></div>
+              <div class="inspector-privacy">
+                <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+                  <path d="M10 2.5L4 5v4.5c0 3.7 2.5 6.8 6 8 3.5-1.2 6-4.3 6-8V5l-6-2.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+                  <path d="M7.5 10l1.8 1.8L13 8.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Metadata-only · zero prompts, tool arguments, or API keys captured</span>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- VIEW 2: POOL & QUOTAS -->
+        <section id="view-pool" class="view-panel" role="tabpanel" aria-labelledby="tab-pool" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title-group">
+                <h2>Subscription Pool &amp; Quotas</h2>
+                <span id="poolModePill" class="pill mono">single</span>
+              </div>
+              <div class="row">
+                <button id="unpinBtn" type="button">Unpin Backend</button>
+                <button id="poolPingAllBtn" class="primary" type="button">Ping All</button>
+              </div>
+            </div>
+            <div id="poolList" class="pool-grid"></div>
+            <div id="poolMsg" class="status-line" role="status" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: TLS DIAGNOSTICS -->
+        <section id="view-tls" class="view-panel" role="tabpanel" aria-labelledby="tab-tls" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title-group">
+                <h2>TLS Handshake Diagnostics</h2>
+                <span id="tlsSummary" class="muted mono">0 total failure(s)</span>
+              </div>
+            </div>
+            <div id="tlsCategories" class="category-strip"></div>
+            <div id="tlsList" class="tls-scroll"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: CONFIG & ALIASES -->
+        <section id="view-config" class="view-panel" role="tabpanel" aria-labelledby="tab-config" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title-group">
+                <h2>Configuration &amp; Model Aliases</h2>
+                <span id="configPathLabel" class="muted mono"></span>
+              </div>
+              <div class="row">
+                <div class="segmented" role="group" aria-label="Configuration editor mode">
+                  <button id="cfgModeFormBtn" class="seg-btn active" type="button" aria-pressed="true">Structured Form</button>
+                  <button id="cfgModeJsonBtn" class="seg-btn" type="button" aria-pressed="false">Raw JSON</button>
+                </div>
+                <button id="reloadCfgBtn" type="button">Reload</button>
+                <button id="saveCfgBtn" class="primary" type="button">Validate &amp; Save</button>
+              </div>
+            </div>
+
+            <form id="cfgFormPane" class="cfg-form" autocomplete="off">
+              <div class="cfg-grid">
+                <fieldset class="cfg-section">
+                  <legend>Pool &amp; Failover Timing</legend>
+                  <div class="field-group">
+                    <span class="field-label">Enabled Pool Backends (in priority order)</span>
+                    <div id="cfgPoolChecks" class="pool-check-grid"></div>
+                  </div>
+                  <div class="field-row-2">
+                    <div class="field">
+                      <label for="cfgStickyTtl">Sticky TTL (seconds)</label>
+                      <input id="cfgStickyTtl" type="number" min="0" step="1" />
+                    </div>
+                    <div class="field">
+                      <label for="cfgCooldown">Default Cooldown (seconds)</label>
+                      <input id="cfgCooldown" type="number" min="1" step="1" />
+                    </div>
+                  </div>
+                </fieldset>
+
+                <fieldset class="cfg-section">
+                  <legend>VS Code LM Bridge (Loopback Only)</legend>
+                  <div class="field">
+                    <label for="cfgVscodeUrl">Bridge URL</label>
+                    <input id="cfgVscodeUrl" type="text" placeholder="http://127.0.0.1:4000/v1/chat/completions" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgVscodeToken">Replacement Bearer Token <span id="cfgVscodeTokenState" class="muted"></span></label>
+                    <input id="cfgVscodeToken" type="password" autocomplete="new-password" placeholder="Leave blank to preserve stored token" />
+                  </div>
+                  <label class="check-inline">
+                    <input id="cfgVscodeClearToken" type="checkbox" />
+                    <span>Clear stored VS Code LM token</span>
+                  </label>
+                </fieldset>
+              </div>
+
+              <fieldset class="cfg-section">
+                <legend>Hybrid Local Pre-Routing (Ollama / LM Studio Loopback)</legend>
+                <div class="field-row-3">
+                  <label class="check-inline">
+                    <input id="cfgHybridEnabled" type="checkbox" />
+                    <span>Enable local pre-routing</span>
+                  </label>
+                  <label class="check-inline">
+                    <input id="cfgHybridAllowTools" type="checkbox" />
+                    <span>Allow tool-bearing turns</span>
+                  </label>
+                  <label class="check-inline">
+                    <input id="cfgHybridAllowStructured" type="checkbox" />
+                    <span>Allow structured JSON turns</span>
+                  </label>
+                </div>
+                <div class="field-row-2">
+                  <div class="field">
+                    <label for="cfgHybridUrl">Loopback Endpoint URL</label>
+                    <input id="cfgHybridUrl" type="text" placeholder="http://127.0.0.1:11434/v1/chat/completions" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgHybridModel">Local Model Name</label>
+                    <input id="cfgHybridModel" type="text" placeholder="qwen2.5-coder:7b" />
+                  </div>
+                </div>
+                <div class="field-row-3">
+                  <div class="field">
+                    <label for="cfgHybridMaxChars">Max Prompt Chars</label>
+                    <input id="cfgHybridMaxChars" type="number" min="1" step="50" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgHybridMaxMsgs">Max Messages</label>
+                    <input id="cfgHybridMaxMsgs" type="number" min="1" step="1" />
+                  </div>
+                  <div class="field">
+                    <label for="cfgHybridTimeout">Timeout (seconds)</label>
+                    <input id="cfgHybridTimeout" type="number" min="1" step="1" />
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset class="cfg-section">
+                <legend>Model Aliases</legend>
+                <div class="alias-head">
+                  <span class="muted">Map any incoming client model string to a specific subscription backend and target model.</span>
+                  <button id="addAliasBtn" type="button">Add Alias</button>
+                </div>
+                <div id="cfgAliasesList" class="alias-list"></div>
+              </fieldset>
+            </form>
+
+            <div id="cfgJsonPane" class="cfg-json" hidden>
+              <label for="cfgEditor">Raw <code>config.json</code> payload (supports fine-grained <code>quotas</code> windows)</label>
+              <textarea id="cfgEditor" spellcheck="false"></textarea>
+            </div>
+
+            <div id="cfgMsg" class="status-line" role="status" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: HYBRID PRE-ROUTING OVERVIEW -->
+        <section id="view-hybrid" class="view-panel" role="tabpanel" aria-labelledby="tab-hybrid" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title-group">
+                <h2>Hybrid Local Pre-Routing</h2>
+                <span id="hybridStatusBadge" class="tag">not configured</span>
+              </div>
+              <button id="hybridEditBtn" class="primary" type="button">Edit in Configuration</button>
+            </div>
+            <div id="hybridOverview" class="hybrid-grid"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
 
   <script src="/assets/app.js"></script>
 </body>
