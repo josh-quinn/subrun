@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustls::AlertDescription;
 use serde::Serialize;
+use tokio::sync::broadcast;
 use tracing::warn;
 
 use crate::domain::TargetHost;
@@ -97,9 +98,19 @@ struct DiagnosticsState {
 }
 
 /// Thread-safe, bounded store for TLS handshake failure diagnostics shared across listeners.
-#[derive(Default)]
 pub struct TlsDiagnostics {
     state: Mutex<DiagnosticsState>,
+    tx: broadcast::Sender<TlsDiagnosticEvent>,
+}
+
+impl Default for TlsDiagnostics {
+    fn default() -> Self {
+        let (tx, _) = broadcast::channel(64);
+        Self {
+            state: Mutex::new(DiagnosticsState::default()),
+            tx,
+        }
+    }
 }
 
 /// Classifies a TLS handshake `io::Error` without exposing raw payload bytes or secret strings.
@@ -196,7 +207,13 @@ impl TlsDiagnostics {
             "TLS handshake failed on allowlisted AI host"
         );
 
+        let _ = self.tx.send(event.clone());
         event
+    }
+
+    /// Subscribes to newly recorded TLS handshake failure events.
+    pub fn subscribe(&self) -> broadcast::Receiver<TlsDiagnosticEvent> {
+        self.tx.subscribe()
     }
 
     /// Returns a cloned snapshot of cumulative counters and bounded recent failures.

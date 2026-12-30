@@ -10,3 +10,5 @@ pub mod launcher;
 pub mod protocol;
 pub mod proxy;
 pub mod session;
+pub mod telemetry;
+pub mod ui;

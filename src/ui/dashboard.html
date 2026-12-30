@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>subrun — Local Control Plane</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>subrun</span>
+      <span id="versionPill" class="pill">v2</span>
+      <span id="ssePill" class="pill"><span id="sseDot" class="dot"></span><span id="sseText">connecting</span></span>
+    </div>
+    <div class="row">
+      <span id="portsPill" class="pill">HTTP :- · MITM :-</span>
+      <button id="refreshBtn" type="button">Refresh</button>
+      <button id="pingAllBtn" class="primary" type="button">Ping Backends</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="authBanner" class="auth-banner">
+      <strong>Control-plane token required:</strong>
+      <input id="tokenInput" class="token-input" type="password" placeholder="Paste session token from subrun serve" />
+      <button id="tokenSaveBtn" class="primary" type="button">Unlock</button>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="label">Total Requests</div><div id="kpiReqs" class="val">0</div></div>
+      <div class="kpi"><div class="label">Active Streams</div><div id="kpiActive" class="val">0</div></div>
+      <div class="kpi"><div class="label">Tokens (In / Out)</div><div id="kpiTokens" class="val">0 / 0</div></div>
+      <div class="kpi"><div class="label">Sticky Sessions</div><div id="kpiSticky" class="val">0</div></div>
+      <div class="kpi"><div class="label">TLS Alerts</div><div id="kpiTls" class="val">0</div></div>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>Subscription Pool &amp; Quotas</h2>
+          <button id="unpinBtn" type="button">Unpin</button>
+        </div>
+        <div id="poolList" class="pool-list"></div>
+        <div id="poolMsg" class="status-line"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>TLS Diagnostics</h2>
+          <span id="tlsSummary" class="muted">0 failures</span>
+        </div>
+        <div id="tlsList" class="tls-scroll"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Live Request &amp; Tool-Call Inspector <span class="muted">(metadata-only — zero prompt or key capture)</span></h2>
+        <div class="row">
+          <input id="filterInput" type="text" placeholder="Filter model, backend, tool..." />
+          <button id="clearFeedBtn" type="button">Clear View</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Protocol</th>
+              <th>Model</th>
+              <th>Backend</th>
+              <th>Status</th>
+              <th>Latency</th>
+              <th>Tokens</th>
+              <th>Tools / Notes</th>
+            </tr>
+          </thead>
+          <tbody id="reqBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Config &amp; Model Aliases <span id="configPathLabel" class="muted"></span></h2>
+        <div class="row">
+          <button id="reloadCfgBtn" type="button">Reload</button>
+          <button id="saveCfgBtn" class="primary" type="button">Validate &amp; Save config.json</button>
+        </div>
+      </div>
+      <textarea id="cfgEditor" spellcheck="false"></textarea>
+      <div id="cfgMsg" class="status-line"></div>
+    </section>
+  </main>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

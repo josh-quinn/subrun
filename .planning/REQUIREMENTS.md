@@ -8,10 +8,10 @@
 
 ### Embedded Control Plane & Localhost Web Dashboard (Phase 5)
 
-- [ ] **UI-01**: Dedicated loopback-only control-plane listener (`subrun serve --ui 127.0.0.1:<port>`, rejecting non-loopback binds, isolated from untrusted proxy ports, protected by per-session CSPRNG token + strict `Host`/`Origin` CSRF checks) serves an embedded single-binary web dashboard (`include_str!`) with a live metadata-safe SSE request & tool-call inspector (request ID, protocol, model, chosen backend, latency, streaming phase, token counts, tool names — zero prompt/secret body capture by default).
-- [ ] **UI-02**: Pool & quota dashboard visualizes per-backend rolling `5h`/`7d` utilization bars, active rate-limit cooldown countdowns, sticky-session count, and exposes live operator actions to pin a preferred backend, drain/undrain backends, or reset cooldowns without restarting `subrun`.
-- [ ] **UI-03**: Live TLS diagnostics panel streams `TlsDiagnostics` events and bounded counters (certificate pinning / `webpki-roots` / protocol failures) with one-click copy-paste remediation commands per failure category.
-- [ ] **UI-04**: Validated `config.json` & model-alias editor lets operators view/edit aliases, pool order, quotas, and `vscode_lm` loopback URL (enforcing all `config.rs` invariants before atomic write) and run live backend health/ping probes from the dashboard.
+- [x] **UI-01**: Dedicated loopback-only control-plane listener (`subrun serve --ui 127.0.0.1:<port>`, rejecting non-loopback binds, isolated from untrusted proxy ports, protected by per-session CSPRNG token + strict `Host`/`Origin` CSRF checks) serves an embedded single-binary web dashboard (`include_str!`) with a live metadata-safe SSE request & tool-call inspector (request ID, protocol, model, chosen backend, latency, streaming phase, token counts, tool names — zero prompt/secret body capture by default).
+- [x] **UI-02**: Pool & quota dashboard visualizes per-backend rolling `5h`/`7d` utilization bars, active rate-limit cooldown countdowns, sticky-session count, and exposes live operator actions to pin a preferred backend, drain/undrain backends, or reset cooldowns without restarting `subrun`.
+- [x] **UI-03**: Live TLS diagnostics panel streams `TlsDiagnostics` events and bounded counters (certificate pinning / `webpki-roots` / protocol failures) with one-click copy-paste remediation commands per failure category.
+- [x] **UI-04**: Validated `config.json` & model-alias editor lets operators view/edit aliases, pool order, quotas, and `vscode_lm` loopback URL (enforcing all `config.rs` invariants before atomic write) and run live backend health/ping probes from the dashboard.
 
 ### Next-Gen Wire Protocols & Reasoning Vault (Phase 6)
 
@@ -49,10 +49,10 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| UI-01 | Phase 5 | Pending |
-| UI-02 | Phase 5 | Pending |
-| UI-03 | Phase 5 | Pending |
-| UI-04 | Phase 5 | Pending |
+| UI-01 | Phase 5 | Complete |
+| UI-02 | Phase 5 | Complete |
+| UI-03 | Phase 5 | Complete |
+| UI-04 | Phase 5 | Complete |
 | WIRE-01 | Phase 6 | Pending |
 | WIRE-02 | Phase 6 | Pending |
 | WIRE-03 | Phase 6 | Pending |
