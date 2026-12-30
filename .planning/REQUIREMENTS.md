@@ -29,6 +29,29 @@
 - [x] **INTC-02**: Rootless non-`CAP_NET_ADMIN` Linux netstack interception (`unshare -Urn` + `slirp4netns`/`gvisor-tap-vsock` or `graftcp` launcher mode) intercepts port 443 AI traffic from Linux processes and unprivileged containers without requiring a `CAP_NET_ADMIN` sidecar.
 - [x] **INTC-01**: Native macOS Tier 5 transparent redirector (`pf` anchor/helper + NetworkExtension `NETransparentProxyProvider` bridge design and runnable macOS helper) intercepts stubborn host macOS binaries outside containers that ignore proxy env vars and `SSL_CERT_FILE`, with explicit documentation and verification of Apple codesigning/entitlement requirements.
 
+### Feature Audit & Deep Research (Phase 9)
+
+- [ ] **FEAT-01**: Complete feature-by-feature audit and `/deep-research` gap analysis across all 4 wire protocols, 6 subscription/local backends, tool bridges, pooling/quotas, and interception Tiers 1–5 against real-world AI CLIs/SDKs, documented in `.planning/phases/09-feature-audit-deep-research/09-RESEARCH.md`.
+- [ ] **FEAT-02**: Remediate every high-impact bug, partial wiring gap, or parity issue identified in `09-RESEARCH.md` with automated regression tests, and explicitly classify deferred v3+ items so zero half-wired features ship in `v2.0.0`.
+
+### Full Security & Deployment Audit (Phase 10)
+
+- [ ] **AUD-01**: Full ASVS L2/L3 STRIDE security audit (`gsd-security-auditor` + `security-audit` skill) across all code paths and deployment topologies (macOS `exec`/`pf`/`NE`, Docker/OrbStack/Kali sidecar & `--rootless`, Qubes `ProxyVM`/`qrexec`, `--unix-bind`/`bridge-*`, `--ui` control plane, multimodal/reasoning-vault/hybrid pre-routing, VS Code bridge, and CI/supply chain).
+- [ ] **AUD-02**: Remediate all Critical/High/Medium findings with automated security regression tests, resolve or evidence-disposition open CodeQL alerts (`#10`, `#12`, `#13`), and record full audit proof in `.planning/phases/10-full-security-deployment-audit/10-SECURITY.md`.
+- [ ] **AUD-03**: Update `docs/SECURITY_ASSESSMENT.md` with verified controls, residual risks, and deployment hardening checklists; verify `make check`, `0` `unsafe`, `gitleaks`, `shellcheck -S info`, and `osv-scanner` pass cleanly.
+
+### Google Stitch Control-Plane UX & UI Redesign (Phase 11)
+
+- [ ] **UX-01**: Lock GSD UI design contract (`.planning/phases/11-google-stitch-control-plane-ux-ui-redesign/11-UI-SPEC.md` via `ui-phase` + `taste-design` + `design-critique`) and generate/iterate high-craft screens in a Google Stitch project using Stitch MCP (`stitch::generate-design`, `stitch::manage-design-system`) covering live traffic inspector, pool/quota controls, TLS diagnostics, hybrid pre-routing, and config/alias editor.
+- [ ] **UX-02**: Implement the Stitch-approved UX/UI in single-binary embedded `src/ui/` assets (`include_str!`) while preserving every Phase 5 security invariant (loopback-only bind, 256-bit CSPRNG token, strict `script-src 'self'; style-src 'self'` CSP, zero `unsafe`, metadata-only inspector, keyboard + WCAG 2.2 AA accessibility).
+- [ ] **UX-03**: Pass GSD 6-pillar visual & accessibility audit (`ui-review` + `accessibility-audit` + live headless Chromium screenshots across desktop and narrow viewports) documented in `.planning/phases/11-google-stitch-control-plane-ux-ui-redesign/11-UI-REVIEW.md`.
+
+### Human-Grade Documentation Overhaul (Phase 12)
+
+- [ ] **DOC-01**: Complete Diátaxis documentation overhaul (Getting Started tutorials, How-To runbooks, Configuration/CLI reference, Architecture/How-It-Works explanation) via GSD `docs-update` so any user with zero prior context can install, configure, run, deploy, and troubleshoot every `subrun` feature with zero gaps of assumed knowledge.
+- [ ] **DOC-02**: Pass `technical-writing` and `unslop` editorial review across all user-facing Markdown (`README.md`, `docs/*.md`, `deploy/*/*.md`, `extensions/subrun-lm-bridge/README.md`) to remove AI slop, filler, and unexplained jargon.
+- [ ] **DOC-03**: Fact-verify 100% of commands, flags, defaults, JSON schemas, env vars, and file paths against live source code (`gsd-doc-verifier`), producing `.planning/phases/12-human-grade-documentation-overhaul/12-VERIFICATION.md` with zero stale claims or broken links.
+
 ## Future / Deferred (v3+)
 
 - **SEC-01**: Formally verified policy/redaction module experiment (e.g., Rattle in x86_64 OrbStack container)
@@ -60,10 +83,21 @@
 | HYBR-01 | Phase 7 | Complete |
 | INTC-02 | Phase 8 | Complete |
 | INTC-01 | Phase 8 | Complete |
+| FEAT-01 | Phase 9 | Pending |
+| FEAT-02 | Phase 9 | Pending |
+| AUD-01 | Phase 10 | Pending |
+| AUD-02 | Phase 10 | Pending |
+| AUD-03 | Phase 10 | Pending |
+| UX-01 | Phase 11 | Pending |
+| UX-02 | Phase 11 | Pending |
+| UX-03 | Phase 11 | Pending |
+| DOC-01 | Phase 12 | Pending |
+| DOC-02 | Phase 12 | Pending |
+| DOC-03 | Phase 12 | Pending |
 
 **Coverage:**
-- v2.0 requirements: 11 total
-- Mapped to phases: 11
+- v2.0 requirements: 22 total
+- Mapped to phases: 22
 - Unmapped: 0
 
 ---

@@ -3,7 +3,7 @@
 ## Milestones
 
 - ✅ **v1.0 MVP** — Phases 1–4 (shipped 2026-12-30, tag `v1.0.0`) — [v1.0-ROADMAP.md](milestones/v1.0-ROADMAP.md)
-- ✅ **v2.0 Control Plane UI, Next-Gen Protocols & Advanced Interception** — Phases 5–8 (complete 2026-12-30, ready for `v2.0.0` tag)
+- 🚧 **v2.0 Control Plane UI, Next-Gen Protocols & Advanced Interception** — Phases 5–12 (in progress, pre-`v2.0.0` release)
 
 ## Phases
 
@@ -17,12 +17,16 @@
 
 </details>
 
-### ✅ v2.0 Control Plane UI, Next-Gen Protocols & Advanced Interception (Complete)
+### 🚧 v2.0 Control Plane UI, Next-Gen Protocols & Advanced Interception (In Progress)
 
 - [x] **Phase 5: Embedded Control Plane & Localhost Web Dashboard** — Dedicated loopback `--ui` server, live metadata-safe SSE request/tool inspector, `5h`/`7d` quota & pool controls, TLS diagnostics panel, and validated `config.json`/alias editor + live backend ping tester
 - [x] **Phase 6: Next-Gen Wire Protocols & Reasoning Vault** — OpenAI `/v1/responses` (`previous_response_id` state), Google Gemini `generateContent`/`streamGenerateContent`, and bounded local reasoning-signature vault
 - [x] **Phase 7: Multimodal/Vision, New Backends & Hybrid Local Pre-Routing** — Bounded `image_url`/vision forwarding, `codex-acp` and `gemini` CLI adapters, and hybrid loopback Ollama/LM Studio pre-routing with pool failover
 - [x] **Phase 8: Advanced Interception (Rootless Linux Netstack & macOS Tier 5)** — Rootless non-`CAP_NET_ADMIN` Linux netstack interception and native macOS Tier 5 transparent redirector
+- [ ] **Phase 9: Feature Audit & Deep Research** — End-to-end feature review + `/deep-research` gap analysis across protocols, backends, tool bridges, and interception tiers, plus targeted gap fixes
+- [ ] **Phase 10: Full Security & Deployment Audit** — ASVS L2/L3 STRIDE audit across all code paths and deployment topologies (`secure-phase` + `security-audit`), hardening remediations, and CodeQL closure
+- [ ] **Phase 11: Google Stitch Control-Plane UX & UI Redesign** — GSD `ui-phase` design contract, Google Stitch MCP screen generation, single-binary `src/ui/` implementation, and `ui-review` + WCAG 2.2 AA audit
+- [ ] **Phase 12: Human-Grade Documentation Overhaul** — GSD `docs-update` + Diátaxis + `unslop` rewrite of all user docs with zero assumed knowledge and 100% live-source fact verification
 
 ## Phase Details
 
@@ -79,3 +83,67 @@
 | 6. Next-Gen Wire Protocols & Reasoning Vault | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 7. Multimodal/Vision, New Backends & Hybrid Pre-Routing | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 8. Advanced Interception (Rootless Linux & macOS Tier 5) | v2.0 | 1/1 | Complete | 2026-12-30 |
+| 9. Feature Audit & Deep Research | v2.0 | 0/0 | Not started | - |
+| 10. Full Security & Deployment Audit | v2.0 | 0/0 | Not started | - |
+| 11. Google Stitch Control-Plane UX & UI Redesign | v2.0 | 0/0 | Not started | - |
+| 12. Human-Grade Documentation Overhaul | v2.0 | 0/0 | Not started | - |
+
+### Phase 9: Feature Audit & Deep Research
+
+**Goal:** Audit every implemented `subrun` feature against real-world AI CLI/SDK expectations using `/deep-research` and codebase inspection, fix every high-impact gap or edge-case bug with regression tests, and lock the `v2.0.0` feature boundary before security hardening and UI redesign.
+**Depends on:** Phase 8
+**Requirements**: `FEAT-01`, `FEAT-02`
+**GSD Flow:** `discuss-phase` (`09-CONTEXT.md`) → `/deep-research` + `gsd-project-researcher` (`09-RESEARCH.md`) → `plan-phase 9` → `execute-phase 9` → `verify-work 9`
+**Success Criteria** (what must be TRUE):
+  1. `09-RESEARCH.md` audits all 4 wire protocols, 6 backends, MCP/XML bridges, pooling/quotas, hybrid pre-routing, control-plane API, and interception Tiers 1–5 against current vendor CLIs/SDKs with evidence citations.
+  2. Every identified high-impact bug, missing wire field, or broken integration path is fixed with automated regression tests and `make check` green.
+  3. Any out-of-scope or v3+ enhancement discovered during research is explicitly documented in `REQUIREMENTS.md` Deferred section rather than left ambiguous.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run `/gsd-plan-phase 9` after `09-RESEARCH.md`)
+
+### Phase 10: Full Security & Deployment Audit
+
+**Goal:** Conduct a full ASVS L2/L3 STRIDE security audit across `subrun`'s Rust runtime, VS Code extension, embedded web UI, deploy scripts, container/VM/Qubes boundaries, and CI/supply-chain pipeline, remediating every security hole and closing/dispositioning all open CodeQL alerts.
+**Depends on:** Phase 9
+**Requirements**: `AUD-01`, `AUD-02`, `AUD-03`
+**GSD Flow:** `plan-phase 10` (with `<threat_model>`) → `execute-phase 10` → `secure-phase 10` (`gsd-security-auditor` ASVS L2/L3 + `security-audit` skill) → `verify-work 10`
+**Success Criteria** (what must be TRUE):
+  1. `10-SECURITY.md` documents a complete STRIDE & deployment attack-surface audit across macOS (`exec`, `pf`, `NE`), Docker/OrbStack/Kali (sidecar & `--rootless`), Qubes (`ProxyVM`, `qrexec`), Unix sockets, `--ui` control plane, multimodal/reasoning-vault/hybrid pre-routing, and `extensions/subrun-lm-bridge`.
+  2. All Critical, High, and Medium findings are remediated in code with automated security regression tests, and open CodeQL alerts (`#10`, `#12`, `#13`) are resolved or documented with explicit evidence.
+  3. `docs/SECURITY_ASSESSMENT.md` is updated with verified controls and residual risks, and `make check`, `0` `unsafe`, `gitleaks`, `shellcheck -S info`, and `osv-scanner` all pass.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run `/gsd-plan-phase 10`)
+
+### Phase 11: Google Stitch Control-Plane UX & UI Redesign
+
+**Goal:** Redesign the embedded localhost Control Plane dashboard (`src/ui/`) using a Google Stitch project (via Stitch MCP) plus UX/design/accessibility skills so operators have a clear, responsive, high-craft interface without sacrificing single-binary deployment or any Phase 5 security control.
+**Depends on:** Phase 10
+**Requirements**: `UX-01`, `UX-02`, `UX-03`
+**GSD Flow:** `ui-phase 11` (`gsd-ui-researcher` + `taste-design` + `design-critique` + Stitch MCP `stitch::generate-design` / `stitch::manage-design-system` → `11-UI-SPEC.md` + `gsd-ui-checker`) → `plan-phase 11` → `execute-phase 11` → `ui-review 11` (`gsd-ui-auditor` + `accessibility-audit` → `11-UI-REVIEW.md`)
+**Success Criteria** (what must be TRUE):
+  1. A Google Stitch project exists with generated and refined desktop/narrow screens and a semantic `DESIGN.md` / `11-UI-SPEC.md` design contract covering all live control-plane workflows (traffic inspector, pool/quota controls, hybrid pre-routing, TLS diagnostics, config/alias editor, backend ping).
+  2. The redesigned UI compiles into the single `subrun` binary via `include_str!` with strict `script-src 'self'; style-src 'self'` CSP, zero `unsafe`, intact CSPRNG auth + loopback CSRF checks, and metadata-only default telemetry.
+  3. `11-UI-REVIEW.md` passes GSD's 6-pillar visual audit and WCAG 2.2 AA accessibility checks verified against live headless Chromium screenshots.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run `/gsd-plan-phase 11` after `ui-phase 11`)
+
+### Phase 12: Human-Grade Documentation Overhaul
+
+**Goal:** Overhaul all user and operator documentation so anyone can understand how `subrun` works, configure it, and run every deployment mode without assumed knowledge, AI slop, or stale claims.
+**Depends on:** Phase 11
+**Requirements**: `DOC-01`, `DOC-02`, `DOC-03`
+**GSD Flow:** `plan-phase 12` → `docs-update` (`gsd-doc-writer` + `technical-writing` Diátaxis + `unslop` + `gsd-doc-verifier`) → `verify-work 12` → `audit-milestone` (pre-`v2.0.0` release gate)
+**Success Criteria** (what must be TRUE):
+  1. Diátaxis docs cover every user journey end-to-end with zero assumed knowledge: plain-English architecture ("how it works"), zero-to-working Getting Started tutorial, task-oriented How-To runbooks (macOS, Electron, Docker/Kali/rootless, Qubes/VMs, Control Plane UI, macOS Tier 5), and exhaustive Configuration/CLI reference.
+  2. Editorial pass (`technical-writing` + `unslop`) eliminates AI filler, marketing fluff, and unexplained jargon across `README.md`, `docs/*.md`, `deploy/*/*.md`, and `extensions/subrun-lm-bridge/README.md`.
+  3. `gsd-doc-verifier` confirms 100% of commands, flags, defaults, JSON keys, env vars, and links match live source code, recorded in `12-VERIFICATION.md`.
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run `/gsd-plan-phase 12`)

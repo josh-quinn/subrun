@@ -6,12 +6,16 @@
     { "id": 5, "name": "Embedded Control Plane & Localhost Web Dashboard", "status": "complete" },
     { "id": 6, "name": "Next-Gen Wire Protocols & Reasoning Vault", "status": "complete" },
     { "id": 7, "name": "Multimodal/Vision, New Backends & Hybrid Local Pre-Routing", "status": "complete" },
-    { "id": 8, "name": "Advanced Interception (Rootless Linux Netstack & macOS Tier 5)", "status": "complete" }
+    { "id": 8, "name": "Advanced Interception (Rootless Linux Netstack & macOS Tier 5)", "status": "complete" },
+    { "id": 9, "name": "Feature Audit & Deep Research", "status": "planned" },
+    { "id": 10, "name": "Full Security & Deployment Audit", "status": "planned" },
+    { "id": 11, "name": "Google Stitch Control-Plane UX & UI Redesign", "status": "planned" },
+    { "id": 12, "name": "Human-Grade Documentation Overhaul", "status": "planned" }
   ],
   "next": {
-    "command": "subrun serve --ui 127.0.0.1:8789",
-    "label": "Review v2.0 & optionally release v2.0.0",
-    "reason": "All 4 v2.0 phases (11/11 REQ-IDs) complete and verified"
+    "command": "start phase 9",
+    "label": "Run Phase 9: Feature Audit & Deep Research",
+    "reason": "Phases 9-12 spec'd under Milestone v2.0 prior to v2.0.0 release"
   },
-  "updated_at": "2026-12-30T03:45:00.000Z"
+  "updated_at": "2026-12-30T12:25:00.000Z"
 }

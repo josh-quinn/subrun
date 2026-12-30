@@ -1,16 +1,21 @@
 ---
 gsd_state_version: "1.0"
 milestone: v2.0
-status: complete
-last_updated: "2026-12-30T03:45:00.000Z"
-last_activity: 2026-12-30
-progress:
-  total_phases: 4
-  completed_phases: 4
-  total_plans: 4
-  completed_plans: 4
-  percent: 100
 milestone_name: Control Plane UI, Next-Gen Protocols & Advanced Interception
+current_phase: 9
+current_phase_name: Feature Audit & Deep Research
+status: planning
+stopped_at: Phases 9–12 added and spec'd for Milestone v2.0 (pre-v2.0.0 release gate); Stitch MCP configured in Antigravity
+last_updated: "2026-12-30T12:25:00.000Z"
+last_activity: 2026-12-30
+last_activity_desc: Added Phases 9–12 GSD specs (Feature Audit, Security Audit, Stitch UX/UI, Docs Overhaul)
+state_head: f5c0ec1b5b91168b521e06ce2f90ba9801fe1109
+progress:
+  total_phases: 8
+  completed_phases: 4
+  total_plans: 8
+  completed_plans: 4
+  percent: 50
 ---
 
 # Project State
@@ -20,14 +25,14 @@ milestone_name: Control Plane UI, Next-Gen Protocols & Advanced Interception
 See: .planning/PROJECT.md (updated 2026-12-30)
 
 **Core value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
-**Current focus:** Milestone v2.0 (Phases 5–8) complete on `main` — ready for operator review and optional `v2.0.0` release tag
+**Current focus:** Milestone v2.0 Phases 9–12 (Feature Audit -> Full Security Audit -> Google Stitch UX/UI Redesign -> Human-Grade Docs Overhaul) before cutting `v2.0.0`
 
 ## Current Position
 
-Phase: 8 of 8 (v2.0 Phases 5–8 complete)
-Plan: 4/4
-Status: Milestone v2.0 Complete
-Last activity: 2026-12-30 — Phase 8 (Rootless Linux & macOS Tier 5) merged
+Phase: 9 of 12 (Feature Audit & Deep Research — ready for research & planning)
+Plan: 4/8 v2.0 phases complete
+Status: Spec'd — ready to start Phase 9
+Last activity: 2026-12-30 — Added Phases 9–12 GSD specs and enabled Stitch MCP in `~/.gemini/config/mcp_config.json`
 
 
 ## Performance Metrics
@@ -60,6 +65,13 @@ None.
 
 None.
 
+### Roadmap Evolution
+
+- Phase 9 added: Feature Audit & Deep Research
+- Phase 10 added: Full Security & Deployment Audit
+- Phase 11 added: Google Stitch Control-Plane UX & UI Redesign
+- Phase 12 added: Human-Grade Documentation Overhaul
+
 ## Deferred Items
 
 | Category | Item | Status | Deferred At | Milestone |
@@ -68,10 +80,10 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-12-30 03:45
-Stopped at: Milestone v2.0 complete across Phases 5–8 (all 11 v2.0 REQ-IDs shipped, zero `unsafe`, `make check` green)
-Resume file: None
+Last session: 2026-12-30 13:26
+Stopped at: Milestone v2.0 Phases 5–8 merged to main; Phases 9–12 spec'd via GSD and handoff written for fresh session
+Resume file: .planning/HANDOFF.md
 
 ## Operator Next Steps
 
-- Launch `subrun serve --pool claude,copilot,agy --ui 127.0.0.1:8789` to inspect the live Control Plane UI, or bump `Cargo.toml` and tag `v2.0.0` when ready to cut a GitHub Release.
+- Review the Phase 9–12 specs and start Phase 9 (`Feature Audit & Deep Research`), or reload Antigravity so the newly configured `stitch` MCP tools load ahead of Phase 11.
