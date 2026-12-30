@@ -15,6 +15,7 @@
     - **PR #7 (Phase 7 — `WIRE-04`, `HYBR-01`)**: SSRF-safe base64 multimodal forwarding (`<=8` images, `<=8 MiB` each, remote URLs rejected), `codex-acp` & `gemini` CLI adapters, and loopback Ollama/LM Studio `HybridPreRouteBackend`.
     - **PR #8 (Phase 8 — `INTC-02`, `INTC-01`)**: `subrun container --rootless` (verified live on OrbStack with `CapEff: 0000000000000000`, zero `NET_ADMIN` sidecar), `deploy/linux/rootless-netns.sh`, `subrun macos-pf`, `deploy/macos/subrun-pf-redirect.sh` (`pfctl -nvf -` validated), and `deploy/macos/SubrunTransparentProxyProvider.swift` (`swiftc -parse` validated).
 - **`v2.0.0` release tag has NOT been cut yet.** `Cargo.toml` intentionally remains at `1.0.0` until Phases 9–12 complete.
+- **Specs PR:** Phases 9–12 GSD specs & this handoff landed via PR `#9`.
 
 ## 2. Immediate Next Work: Milestone v2.0 Phases 9–12
 
