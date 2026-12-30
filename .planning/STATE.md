@@ -80,9 +80,9 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-12-30 03:45
-Stopped at: Milestone v2.0 complete across Phases 5–8 (all 11 v2.0 REQ-IDs shipped, zero `unsafe`, `make check` green)
-Resume file: None
+Last session: 2026-12-30 13:26
+Stopped at: Milestone v2.0 Phases 5–8 merged to main; Phases 9–12 spec'd via GSD and handoff written for fresh session
+Resume file: .planning/HANDOFF.md
 
 ## Operator Next Steps
 
