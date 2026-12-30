@@ -134,6 +134,7 @@ render_rules() {
   fi
 
   local v4_csv=""
+  local v6_csv=""
   local host ip
   for host in api.openai.com api.anthropic.com generativelanguage.googleapis.com; do
     while IFS= read -r ip; do
@@ -148,6 +149,21 @@ render_rules() {
         v4_csv="${v4_csv}, ${ip}"
       fi
     done < <(dscacheutil -q host -a name "$host" 2>/dev/null | awk '/^ip_address:/ {print $2}')
+
+    if [[ "$ipv6_mode" == "drop" ]]; then
+      while IFS= read -r ip; do
+        [[ -z "$ip" ]] && continue
+        # Skip IPv6 loopback, unspecified, ULA (fc00::/7), link-local (fe80::/10), multicast (ff00::/8).
+        if [[ "$ip" =~ ^(::1|::|[fF][cCdD]|[fF][eE][89aAbB]|[fF][fF]) ]]; then
+          continue
+        fi
+        if [[ -z "$v6_csv" ]]; then
+          v6_csv="$ip"
+        elif [[ ", ${v6_csv}," != *", ${ip},"* ]] && [[ "$v6_csv" != "$ip" ]]; then
+          v6_csv="${v6_csv}, ${ip}"
+        fi
+      done < <(dscacheutil -q host -a name "$host" 2>/dev/null | awk '/^ipv6_address:/ {print $2}')
+    fi
   done
 
   if [[ -z "$v4_csv" ]]; then
@@ -161,6 +177,12 @@ table <subrun_ai_hosts> const { ${v4_csv} }
 rdr pass on lo0 inet proto tcp from any to <subrun_ai_hosts> port 443 -> 127.0.0.1 port ${port}
 pass out route-to (lo0 127.0.0.1) inet proto tcp from any to <subrun_ai_hosts> port 443 user != ${exclude_uid} keep state
 EOF
+  if [[ "$ipv6_mode" == "drop" && -n "$v6_csv" ]]; then
+    cat <<EOF
+table <subrun_ai_hosts_v6> const { ${v6_csv} }
+block drop out quick inet6 proto tcp from any to <subrun_ai_hosts_v6> port 443 user != ${exclude_uid}
+EOF
+  fi
 }
 
 rules="$(render_rules)"

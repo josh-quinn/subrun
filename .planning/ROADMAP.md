@@ -23,7 +23,7 @@
 - [x] **Phase 6: Next-Gen Wire Protocols & Reasoning Vault** — OpenAI `/v1/responses` (`previous_response_id` state), Google Gemini `generateContent`/`streamGenerateContent`, and bounded local reasoning-signature vault
 - [x] **Phase 7: Multimodal/Vision, New Backends & Hybrid Local Pre-Routing** — Bounded `image_url`/vision forwarding, `codex-acp` and `gemini` CLI adapters, and hybrid loopback Ollama/LM Studio pre-routing with pool failover
 - [x] **Phase 8: Advanced Interception (Rootless Linux Netstack & macOS Tier 5)** — Rootless non-`CAP_NET_ADMIN` Linux netstack interception and native macOS Tier 5 transparent redirector
-- [ ] **Phase 9: Feature Audit & Deep Research** — End-to-end feature review + `/deep-research` gap analysis across protocols, backends, tool bridges, and interception tiers, plus targeted gap fixes
+- [x] **Phase 9: Feature Audit & Deep Research** — End-to-end feature review + `/deep-research` gap analysis across protocols, backends, tool bridges, and interception tiers, plus targeted gap fixes
 - [ ] **Phase 10: Full Security & Deployment Audit** — ASVS L2/L3 STRIDE audit across all code paths and deployment topologies (`secure-phase` + `security-audit`), hardening remediations, and CodeQL closure
 - [ ] **Phase 11: Google Stitch Control-Plane UX & UI Redesign** — GSD `ui-phase` design contract, Google Stitch MCP screen generation, single-binary `src/ui/` implementation, and `ui-review` + WCAG 2.2 AA audit
 - [ ] **Phase 12: Human-Grade Documentation Overhaul** — GSD `docs-update` + Diátaxis + `unslop` rewrite of all user docs with zero assumed knowledge and 100% live-source fact verification
@@ -83,7 +83,7 @@
 | 6. Next-Gen Wire Protocols & Reasoning Vault | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 7. Multimodal/Vision, New Backends & Hybrid Pre-Routing | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 8. Advanced Interception (Rootless Linux & macOS Tier 5) | v2.0 | 1/1 | Complete | 2026-12-30 |
-| 9. Feature Audit & Deep Research | v2.0 | 0/0 | Not started | - |
+| 9. Feature Audit & Deep Research | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 10. Full Security & Deployment Audit | v2.0 | 0/0 | Not started | - |
 | 11. Google Stitch Control-Plane UX & UI Redesign | v2.0 | 0/0 | Not started | - |
 | 12. Human-Grade Documentation Overhaul | v2.0 | 0/0 | Not started | - |
@@ -98,10 +98,10 @@
   1. `09-RESEARCH.md` audits all 4 wire protocols, 6 backends, MCP/XML bridges, pooling/quotas, hybrid pre-routing, control-plane API, and interception Tiers 1–5 against current vendor CLIs/SDKs with evidence citations.
   2. Every identified high-impact bug, missing wire field, or broken integration path is fixed with automated regression tests and `make check` green.
   3. Any out-of-scope or v3+ enhancement discovered during research is explicitly documented in `REQUIREMENTS.md` Deferred section rather than left ambiguous.
-**Plans:** 0 plans
+**Plans:** 1 plan
 
 Plans:
-- [ ] TBD (run `/gsd-plan-phase 9` after `09-RESEARCH.md`)
+- [x] 09-PLAN.md — Remediate F-01..F-14 across wire protocols, backends, XML bridge, UI config/state, and interception Tiers 1–5 (verified in `09-VERIFICATION.md`)
 
 ### Phase 10: Full Security & Deployment Audit
 

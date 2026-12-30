@@ -408,6 +408,9 @@ impl PoolState {
     ) -> u64 {
         let mut earliest: Option<u64> = None;
         for &id in member_ids {
+            if self.drained.contains(&id) {
+                continue;
+            }
             let cool_wait = self
                 .cooldowns
                 .get(&id)
@@ -696,6 +699,9 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
             });
         }
 
+        let mut saw_rate_limit = false;
+        let mut last_non_rl_err: Option<BackendError> = None;
+
         for idx in candidates {
             let member = &self.members[idx];
             debug!(
@@ -711,6 +717,13 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
                         error = %err,
                         "pool backend failed pre-stream; failing over"
                     );
+                    if classify_rate_limit(&err, self.config.default_cooldown).is_some() {
+                        saw_rate_limit = true;
+                    } else {
+                        last_non_rl_err = Some(err);
+                        self.record_failure(member.id, last_non_rl_err.as_ref());
+                        continue;
+                    }
                     self.record_failure(member.id, Some(&err));
                     continue;
                 }
@@ -740,6 +753,19 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
                     let default_cooldown = self.config.default_cooldown;
 
                     tokio::spawn(async move {
+                        let mut sent_selected = false;
+                        if matches!(first_event, CanonicalEvent::Done { .. }) {
+                            if out_tx
+                                .send(Ok(CanonicalEvent::BackendSelected(
+                                    backend_id.as_str().to_owned(),
+                                )))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            sent_selected = true;
+                        }
                         if out_tx.send(Ok(first_event)).await.is_err() {
                             return;
                         }
@@ -751,6 +777,18 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
                                     let mut guard = state.lock().expect("pool state lock poisoned");
                                     guard.record_usage(backend_id, ev_secs, *usage);
                                 }
+                                Ok(CanonicalEvent::Done { .. }) if !sent_selected => {
+                                    if out_tx
+                                        .send(Ok(CanonicalEvent::BackendSelected(
+                                            backend_id.as_str().to_owned(),
+                                        )))
+                                        .await
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                    sent_selected = true;
+                                }
                                 Err(err) => {
                                     if let Some(cooldown) =
                                         classify_rate_limit(err, default_cooldown)
@@ -760,12 +798,20 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
                                             state.lock().expect("pool state lock poisoned");
                                         guard.record_cooldown(backend_id, err_now, cooldown);
                                     }
+                                    sent_selected = true;
                                 }
                                 _ => {}
                             }
                             if out_tx.send(item).await.is_err() {
                                 return;
                             }
+                        }
+                        if !sent_selected {
+                            let _ = out_tx
+                                .send(Ok(CanonicalEvent::BackendSelected(
+                                    backend_id.as_str().to_owned(),
+                                )))
+                                .await;
                         }
                     });
                     return Ok(out_rx);
@@ -776,7 +822,13 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
                         error = %err,
                         "pool backend failed pre-stream; failing over"
                     );
-                    self.record_failure(member.id, Some(&err));
+                    if classify_rate_limit(&err, self.config.default_cooldown).is_some() {
+                        saw_rate_limit = true;
+                        self.record_failure(member.id, Some(&err));
+                    } else {
+                        self.record_failure(member.id, Some(&err));
+                        last_non_rl_err = Some(err);
+                    }
                 }
                 None => {
                     debug!(
@@ -784,8 +836,13 @@ impl<B: Backend + 'static> Backend for PooledBackend<B> {
                         "pool backend closed stream before first event; failing over"
                     );
                     self.record_failure(member.id, None);
+                    last_non_rl_err = Some(BackendError::ChannelClosed);
                 }
             }
+        }
+
+        if !saw_rate_limit && let Some(err) = last_non_rl_err {
+            return Err(err);
         }
 
         Err(BackendError::RateLimited {
@@ -822,6 +879,11 @@ fn sticky_key_for_request(req: &CanonicalRequest) -> Option<[u8; 32]> {
     }
     push_bytes(&mut buf, first.role.label().as_bytes());
     push_bytes(&mut buf, first.content.as_bytes());
+    buf.extend_from_slice(&(first.images.len() as u64).to_be_bytes());
+    for img in &first.images {
+        push_bytes(&mut buf, img.media_type.as_bytes());
+        push_bytes(&mut buf, img.data_base64.as_bytes());
+    }
     Some(crate::hash::sha256(&buf))
 }
 

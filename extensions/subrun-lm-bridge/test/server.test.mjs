@@ -291,7 +291,10 @@ test("returns 400 on malformed JSON, 404 on unknown routes/missing models, and 4
           res.on("data", (chunk) => {
             body += chunk.toString("utf8");
           });
-          res.on("end", () => finish({ status: res.statusCode, body }));
+          res.on("end", () => {
+            finish({ status: res.statusCode, body });
+            req.destroy();
+          });
           res.on("error", (err) => {
             if (!done) {
               done = true;
@@ -491,5 +494,93 @@ test("selectModel falls back from exact to prefix to auto/first model when model
       assert.equal(resp.status, 200);
     }
     assert.deepEqual(chosen, ["gpt-4o-mini", "auto"]);
+  });
+});
+
+test("forwards base64 image_url attachments via LanguageModelDataPart.image and maps rate limits to 429", async () => {
+  const captured = [];
+  const tinyPng =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  let shouldRateLimit = false;
+
+  const lm = createFakeLm({
+    models: [{ id: "copilot-gpt-4o", vendor: "copilot", family: "gpt-4o" }],
+    onSendRequest: ({ messages }) => {
+      if (shouldRateLimit) {
+        const err = new Error("HTTP 429 rate limit exceeded");
+        throw err;
+      }
+      captured.push(messages);
+      return {
+        stream: (async function* () {
+          yield { value: "vision-ok" };
+        })(),
+      };
+    },
+  });
+
+  const constructors = {
+    LanguageModelChatMessage: {
+      User: (content) => ({ role: "user", content }),
+      Assistant: (content) => ({ role: "assistant", content }),
+    },
+    LanguageModelTextPart: class {
+      constructor(value) {
+        this.kind = "text";
+        this.value = value;
+      }
+    },
+    LanguageModelDataPart: {
+      image(data, mimeType) {
+        return { kind: "image", mimeType, bytes: data.length };
+      },
+    },
+  };
+
+  await withBridge({ lm, constructors }, async (baseUrl) => {
+    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "gpt-4o",
+        stream: false,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "What is this?" },
+              { type: "image_url", image_url: { url: `data:image/png;base64,${tinyPng}` } },
+            ],
+          },
+        ],
+      }),
+    });
+    assert.equal(resp.status, 200);
+    const userMsg = captured[0][0];
+    assert.ok(Array.isArray(userMsg.content));
+    assert.equal(userMsg.content[0].kind, "text");
+    assert.equal(userMsg.content[1].kind, "image");
+    assert.equal(userMsg.content[1].mimeType, "image/png");
+    assert.ok(userMsg.content[1].bytes > 0);
+
+    shouldRateLimit = true;
+    const rlResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "gpt-4o",
+        stream: false,
+        messages: [{ role: "user", content: "trigger 429" }],
+      }),
+    });
+    assert.equal(rlResp.status, 429);
+    const rlBody = await rlResp.json();
+    assert.equal(rlBody.error.type, "rate_limit_error");
   });
 });

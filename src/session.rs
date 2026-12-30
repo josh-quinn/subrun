@@ -147,6 +147,12 @@ fn hash_message(prev: [u8; 32], msg: &CanonicalMessage) -> [u8; 32] {
         None => hasher.push_u8(0),
     }
 
+    hasher.push_len(msg.images.len());
+    for img in &msg.images {
+        hasher.push_str(&img.media_type);
+        hasher.push_str(&img.data_base64);
+    }
+
     hasher.finish()
 }
 

@@ -176,6 +176,7 @@ pub fn build_rootless_container_docker_args(
         "run".to_owned(),
         "--cap-drop=ALL".to_owned(),
         "--security-opt=no-new-privileges:true".to_owned(),
+        "--add-host=host.docker.internal:host-gateway".to_owned(),
     ];
 
     if !has_docker_name_flag(user_docker_args) {
@@ -196,6 +197,8 @@ pub fn build_rootless_container_docker_args(
         format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}"),
         "-e".to_owned(),
         format!("GEMINI_API_KEY={DUMMY_API_KEY}"),
+        "-e".to_owned(),
+        format!("GOOGLE_API_KEY={DUMMY_API_KEY}"),
         "-e".to_owned(),
         format!("OPENAI_BASE_URL=http://host.docker.internal:{http_port}/v1"),
         "-e".to_owned(),

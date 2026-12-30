@@ -171,7 +171,10 @@
       $("kpiReqs").textContent = String(st.telemetry.total_requests || 0);
       $("kpiActive").textContent = String(st.telemetry.active_requests || 0);
       $("kpiTokens").textContent = `${st.telemetry.total_input_tokens || 0} / ${st.telemetry.total_output_tokens || 0}`;
-      requests = (st.telemetry.recent || []).slice();
+      const recent = (st.telemetry.recent || []).slice();
+      const recentIds = new Set(recent.map((r) => r.id));
+      const pending = requests.filter((r) => r.pending && !recentIds.has(r.id));
+      requests = recent.concat(pending).slice(-200);
       renderPool(st.pool);
       renderTls(st.tls_diagnostics);
       renderRequests();
@@ -180,27 +183,47 @@
     }
   }
 
+  function buildEditableConfig(cfg) {
+    const editable = {
+      pool: cfg.pool,
+      sticky_ttl_secs: cfg.sticky_ttl_secs,
+      default_cooldown_secs: cfg.default_cooldown_secs,
+      quotas: cfg.quotas,
+      aliases: cfg.aliases,
+      vscode_lm: {
+        url: cfg.vscode_lm.url,
+        clear_token: false
+      },
+      local_preroute: cfg.local_preroute
+        ? {
+            enabled: cfg.local_preroute.enabled,
+            url: cfg.local_preroute.url,
+            model: cfg.local_preroute.model,
+            clear_token: false,
+            max_prompt_chars: cfg.local_preroute.max_prompt_chars,
+            max_messages: cfg.local_preroute.max_messages,
+            allow_tools: cfg.local_preroute.allow_tools,
+            allow_structured: cfg.local_preroute.allow_structured,
+            timeout_secs: cfg.local_preroute.timeout_secs
+          }
+        : null
+    };
+    return editable;
+  }
+
   async function loadConfig() {
     try {
       const cfg = await apiFetch("/api/ui/config");
       $("configPathLabel").textContent = `(${cfg.config_path}${cfg.exists ? "" : " — not yet created"})`;
-      const editable = {
-        pool: cfg.pool,
-        sticky_ttl_secs: cfg.sticky_ttl_secs,
-        default_cooldown_secs: cfg.default_cooldown_secs,
-        quotas: cfg.quotas,
-        aliases: cfg.aliases,
-        vscode_lm: {
-          url: cfg.vscode_lm.url,
-          clear_token: false
-        }
-      };
-      $("cfgEditor").value = JSON.stringify(editable, null, 2);
-      setStatus(
-        "cfgMsg",
-        cfg.vscode_lm.token_configured ? "vscode_lm.token is configured (masked; preserved unless replaced or clear_token=true)." : "",
-        false
-      );
+      $("cfgEditor").value = JSON.stringify(buildEditableConfig(cfg), null, 2);
+      const notes = [];
+      if (cfg.vscode_lm.token_configured) {
+        notes.push("vscode_lm.token is configured (masked; preserved unless replaced or clear_token=true).");
+      }
+      if (cfg.local_preroute && cfg.local_preroute.token_configured) {
+        notes.push("local_preroute.token is configured (masked).");
+      }
+      setStatus("cfgMsg", notes.join(" "), false);
     } catch (err) {
       setStatus("cfgMsg", err.message, true);
     }
@@ -238,7 +261,7 @@
           loadState();
         } else if (msg.type === "pool_updated") {
           renderPool(msg);
-        } else if (msg.type === "tls_failure") {
+        } else if (msg.type === "tls_failure" || msg.type === "lagged") {
           loadState();
         }
       } catch (_) {}
@@ -333,6 +356,9 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(parsed),
       });
+      if (res.config) {
+        $("cfgEditor").value = JSON.stringify(buildEditableConfig(res.config), null, 2);
+      }
       setStatus("cfgMsg", res.restart_note || "Saved config.json.", false);
     } catch (err) {
       setStatus("cfgMsg", err.message, true);

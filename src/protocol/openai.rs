@@ -11,12 +11,20 @@ use crate::protocol::sse::{SseEncoder, format_sse_data, format_sse_done};
 
 const DEFAULT_MODEL: &str = "subrun-default";
 
+#[derive(Debug, Default, Deserialize)]
+struct RawStreamOptions {
+    #[serde(default)]
+    include_usage: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct RawOpenAiRequest {
     model: Option<String>,
     messages: Vec<RawOpenAiMessage>,
     #[serde(default)]
     stream: bool,
+    #[serde(default)]
+    stream_options: Option<RawStreamOptions>,
     max_tokens: Option<u32>,
     max_completion_tokens: Option<u32>,
     #[serde(default)]
@@ -40,7 +48,18 @@ struct RawOpenAiMessage {
 
 /// Parses an OpenAI `/v1/chat/completions` JSON body into a [`CanonicalRequest`].
 pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, ProtocolError> {
+    parse_chat_completion_request_with_options(body).map(|(req, _)| req)
+}
+
+/// Parses an OpenAI `/v1/chat/completions` JSON body and returns `(CanonicalRequest, include_usage)`.
+pub fn parse_chat_completion_request_with_options(
+    body: &[u8],
+) -> Result<(CanonicalRequest, bool), ProtocolError> {
     let raw: RawOpenAiRequest = serde_json::from_slice(body)?;
+    let include_usage = raw
+        .stream_options
+        .as_ref()
+        .is_some_and(|opts| opts.include_usage);
     if raw.messages.is_empty() {
         return Err(ProtocolError::InvalidRequest(
             "messages array must not be empty".to_owned(),
@@ -134,16 +153,19 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
 
-    Ok(CanonicalRequest {
-        model,
-        system,
-        messages,
-        stream: raw.stream,
-        max_tokens: raw.max_tokens.or(raw.max_completion_tokens),
-        tools,
-        tool_choice,
-        output_format,
-    })
+    Ok((
+        CanonicalRequest {
+            model,
+            system,
+            messages,
+            stream: raw.stream,
+            max_tokens: raw.max_tokens.or(raw.max_completion_tokens),
+            tools,
+            tool_choice,
+            output_format,
+        },
+        include_usage,
+    ))
 }
 
 fn parse_openai_tools(raw_tools: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>, ProtocolError> {
@@ -249,6 +271,11 @@ fn parse_openai_tool_choice(
         }
     };
 
+    if matches!(choice, ToolChoice::Required) && tools.is_empty() {
+        return Err(ProtocolError::InvalidRequest(
+            "tool_choice 'required' requires at least one tool".to_owned(),
+        ));
+    }
     if let ToolChoice::Tool(ref name) = choice
         && !tools.iter().any(|t| &t.name == name)
     {
@@ -519,6 +546,7 @@ pub struct OpenAiStreamEncoder {
     created: u64,
     phase: StreamPhase,
     usage: Usage,
+    emit_trailing_usage_chunk: bool,
 }
 
 impl OpenAiStreamEncoder {
@@ -529,11 +557,32 @@ impl OpenAiStreamEncoder {
             created,
             phase: StreamPhase::Pending,
             usage: Usage::default(),
+            emit_trailing_usage_chunk: false,
         }
+    }
+
+    pub fn with_include_usage(mut self, include_usage: bool) -> Self {
+        self.emit_trailing_usage_chunk = include_usage;
+        self
     }
 
     pub fn phase(&self) -> StreamPhase {
         self.phase
+    }
+
+    fn trailing_usage_chunk(&self) -> String {
+        format_sse_data(&json!({
+            "id": self.id,
+            "object": "chat.completion.chunk",
+            "created": self.created,
+            "model": self.model,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": self.usage.input_tokens,
+                "completion_tokens": self.usage.output_tokens,
+                "total_tokens": self.usage.input_tokens + self.usage.output_tokens,
+            }
+        }))
     }
 
     fn chunk(&self, delta: Value, finish_reason: Value, include_usage: bool) -> String {
@@ -579,6 +628,7 @@ impl OpenAiStreamEncoder {
                 }
                 Ok(out)
             }
+            CanonicalEvent::BackendSelected(_) => Ok(Vec::new()),
             CanonicalEvent::ReasoningSignature(_) => Ok(Vec::new()),
             CanonicalEvent::ToolCallStart { index, id, name } => {
                 let is_first = matches!(self.phase, StreamPhase::Pending);
@@ -635,10 +685,18 @@ impl OpenAiStreamEncoder {
             }
             CanonicalEvent::Done { stop_reason } => {
                 let _ = self.phase.close()?;
-                Ok(vec![
-                    self.chunk(json!({}), json!(stop_reason_str(stop_reason)), true),
-                    format_sse_done(),
-                ])
+                if self.emit_trailing_usage_chunk {
+                    Ok(vec![
+                        self.chunk(json!({}), json!(stop_reason_str(stop_reason)), false),
+                        self.trailing_usage_chunk(),
+                        format_sse_done(),
+                    ])
+                } else {
+                    Ok(vec![
+                        self.chunk(json!({}), json!(stop_reason_str(stop_reason)), true),
+                        format_sse_done(),
+                    ])
+                }
             }
         }
     }
@@ -676,9 +734,21 @@ impl SseEncoder for OpenAiStreamEncoder {
             return Vec::new();
         }
         let _ = self.phase.close();
-        vec![
-            self.chunk(json!({}), json!(stop_reason_str(StopReason::EndTurn)), true),
-            format_sse_done(),
-        ]
+        if self.emit_trailing_usage_chunk {
+            vec![
+                self.chunk(
+                    json!({}),
+                    json!(stop_reason_str(StopReason::EndTurn)),
+                    false,
+                ),
+                self.trailing_usage_chunk(),
+                format_sse_done(),
+            ]
+        } else {
+            vec![
+                self.chunk(json!({}), json!(stop_reason_str(StopReason::EndTurn)), true),
+                format_sse_done(),
+            ]
+        }
     }
 }

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -9,8 +11,15 @@ pub const MAX_TOOL_CALL_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum XmlParserState {
-    Normal { pending_prefix: String },
-    InToolCall { body: String, pending_close: String },
+    Normal {
+        pending_prefix: String,
+    },
+    InToolCall {
+        body: String,
+        pending_close: String,
+        in_json_string: bool,
+        json_escaped: bool,
+    },
 }
 
 impl Default for XmlParserState {
@@ -24,16 +33,45 @@ impl Default for XmlParserState {
 /// Pure, zero-IO streaming lookahead parser that extracts XML `<tool_call>` blocks
 /// without leaking partial or complete bridge tags into emitted `TextDelta` events.
 ///
+/// Tracks markdown fenced code blocks (`` ``` ``) so `<tool_call>` inside code examples
+/// passes through as text, and tracks JSON string literals inside `<tool_call>...</tool_call>`
+/// so literal `</tool_call>` substrings inside JSON string arguments do not terminate early.
+///
 /// Callers reading raw byte streams must decode valid UTF-8 chunks before calling [`Self::push`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct XmlToolCallParser {
     state: XmlParserState,
     next_index: usize,
+    allowed_tools: Option<BTreeSet<String>>,
+    at_line_start: bool,
+    line_backticks: usize,
+    in_code_fence: bool,
+}
+
+impl Default for XmlToolCallParser {
+    fn default() -> Self {
+        Self {
+            state: XmlParserState::default(),
+            next_index: 0,
+            allowed_tools: None,
+            at_line_start: true,
+            line_backticks: 0,
+            in_code_fence: false,
+        }
+    }
 }
 
 impl XmlToolCallParser {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_allowed_tools(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        let set: BTreeSet<String> = names.into_iter().collect();
+        if !set.is_empty() {
+            self.allowed_tools = Some(set);
+        }
+        self
     }
 
     pub fn emitted_tool_calls(&self) -> usize {
@@ -48,12 +86,43 @@ impl XmlToolCallParser {
         for ch in chunk.chars() {
             match &mut self.state {
                 XmlParserState::Normal { pending_prefix } => {
+                    if self.in_code_fence {
+                        if !pending_prefix.is_empty() {
+                            normal_out.push_str(pending_prefix);
+                            pending_prefix.clear();
+                        }
+                        normal_out.push(ch);
+                        update_fence_state(
+                            &mut self.at_line_start,
+                            &mut self.line_backticks,
+                            &mut self.in_code_fence,
+                            ch,
+                        );
+                        continue;
+                    }
+                    update_fence_state(
+                        &mut self.at_line_start,
+                        &mut self.line_backticks,
+                        &mut self.in_code_fence,
+                        ch,
+                    );
+                    if self.in_code_fence {
+                        // Just crossed the 3rd opening backtick; flush any pending prefix + this char.
+                        if !pending_prefix.is_empty() {
+                            normal_out.push_str(pending_prefix);
+                            pending_prefix.clear();
+                        }
+                        normal_out.push(ch);
+                        continue;
+                    }
                     pending_prefix.push(ch);
                     if pending_prefix == OPEN_TAG {
                         flush_text(&mut normal_out, &mut events);
                         self.state = XmlParserState::InToolCall {
                             body: String::new(),
                             pending_close: String::new(),
+                            in_json_string: false,
+                            json_escaped: false,
                         };
                     } else if !OPEN_TAG.starts_with(pending_prefix.as_str()) {
                         flush_diverged_prefix(pending_prefix, OPEN_TAG, &mut normal_out);
@@ -62,13 +131,38 @@ impl XmlToolCallParser {
                 XmlParserState::InToolCall {
                     body,
                     pending_close,
+                    in_json_string,
+                    json_escaped,
                 } => {
+                    if *in_json_string {
+                        if !pending_close.is_empty() {
+                            body.push_str(pending_close);
+                            pending_close.clear();
+                        }
+                        body.push(ch);
+                        if *json_escaped {
+                            *json_escaped = false;
+                        } else if ch == '\\' {
+                            *json_escaped = true;
+                        } else if ch == '"' {
+                            *in_json_string = false;
+                        }
+                        if body.len() > MAX_TOOL_CALL_BYTES {
+                            self.state = XmlParserState::default();
+                            return Err(BackendError::Protocol(format!(
+                                "XML tool_call payload exceeded {MAX_TOOL_CALL_BYTES} bytes"
+                            )));
+                        }
+                        continue;
+                    }
+
                     pending_close.push(ch);
                     if pending_close == CLOSE_TAG {
                         let raw_body = std::mem::take(body);
                         self.state = XmlParserState::default();
                         let index = self.next_index;
-                        let tool_events = parse_tool_call_body(&raw_body, index)?;
+                        let tool_events =
+                            parse_tool_call_body(&raw_body, index, self.allowed_tools.as_ref())?;
                         self.next_index += 1;
                         events.extend(tool_events);
                     } else {
@@ -79,7 +173,14 @@ impl XmlToolCallParser {
                             )));
                         }
                         if !CLOSE_TAG.starts_with(pending_close.as_str()) {
+                            let prev_len = body.len();
                             flush_diverged_prefix(pending_close, CLOSE_TAG, body);
+                            for flushed_ch in body[prev_len..].chars() {
+                                if flushed_ch == '"' {
+                                    *in_json_string = !*in_json_string;
+                                    *json_escaped = false;
+                                }
+                            }
                         }
                     }
                 }
@@ -112,6 +213,35 @@ impl XmlToolCallParser {
     }
 }
 
+fn update_fence_state(
+    at_line_start: &mut bool,
+    line_backticks: &mut usize,
+    in_code_fence: &mut bool,
+    ch: char,
+) {
+    if ch == '\n' {
+        *at_line_start = true;
+        *line_backticks = 0;
+        return;
+    }
+    if *at_line_start {
+        if ch == ' ' || ch == '\t' || ch == '\r' {
+            if *line_backticks == 0 {
+                return;
+            }
+        } else if ch == '`' {
+            *line_backticks += 1;
+            if *line_backticks == 3 {
+                *in_code_fence = !*in_code_fence;
+                *at_line_start = false;
+            }
+            return;
+        }
+        *at_line_start = false;
+        *line_backticks = 0;
+    }
+}
+
 fn flush_text(buf: &mut String, events: &mut Vec<CanonicalEvent>) {
     if !buf.is_empty() {
         events.push(CanonicalEvent::TextDelta(std::mem::take(buf)));
@@ -129,8 +259,13 @@ fn flush_diverged_prefix(buf: &mut String, tag: &str, out: &mut String) {
     buf.drain(..keep_from);
 }
 
-fn parse_tool_call_body(raw: &str, index: usize) -> Result<Vec<CanonicalEvent>, BackendError> {
-    let trimmed = raw.trim();
+fn parse_tool_call_body(
+    raw: &str,
+    index: usize,
+    allowed_tools: Option<&BTreeSet<String>>,
+) -> Result<Vec<CanonicalEvent>, BackendError> {
+    let normalized = normalize_json_output(raw);
+    let trimmed = normalized.trim();
     let val: Value = serde_json::from_str(trimmed)
         .map_err(|e| BackendError::Protocol(format!("malformed JSON inside <tool_call>: {e}")))?;
     let obj = val.as_object().ok_or_else(|| {
@@ -144,9 +279,31 @@ fn parse_tool_call_body(raw: &str, index: usize) -> Result<Vec<CanonicalEvent>, 
             BackendError::Protocol("<tool_call> payload missing non-empty name".to_owned())
         })?
         .to_owned();
+    if let Some(allowed) = allowed_tools
+        && !allowed.contains(&name)
+    {
+        return Err(BackendError::Protocol(format!(
+            "<tool_call> invoked unknown or disallowed tool '{name}'"
+        )));
+    }
     let arguments = match obj.get("arguments") {
         None | Some(Value::Null) => Value::Object(Map::new()),
         Some(v @ Value::Object(_)) => v.clone(),
+        Some(Value::String(s)) => {
+            let trimmed_args = s.trim();
+            if trimmed_args.is_empty() {
+                Value::Object(Map::new())
+            } else {
+                match serde_json::from_str::<Value>(trimmed_args) {
+                    Ok(v @ Value::Object(_)) => v,
+                    _ => {
+                        return Err(BackendError::Protocol(format!(
+                            "<tool_call> '{name}' arguments must be a JSON object"
+                        )));
+                    }
+                }
+            }
+        }
         Some(_) => {
             return Err(BackendError::Protocol(format!(
                 "<tool_call> '{name}' arguments must be a JSON object"

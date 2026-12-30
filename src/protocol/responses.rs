@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -174,6 +174,7 @@ pub fn parse_responses_request(
 
     let mut system_parts = Vec::new();
     let mut messages = Vec::new();
+    let mut prior_system: Option<String> = None;
 
     if let Some(prev_id) = raw
         .previous_response_id
@@ -186,9 +187,7 @@ pub fn parse_responses_request(
                 "unknown or expired previous_response_id '{prev_id}'"
             ))
         })?;
-        if let Some(prev_sys) = prior.system {
-            system_parts.push(prev_sys);
-        }
+        prior_system = prior.system;
         messages.extend(prior.messages);
     }
 
@@ -198,7 +197,11 @@ pub fn parse_responses_request(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        // Per OpenAI Responses spec, explicit `instructions` on a turn supersede any prior turn's
+        // `instructions` rather than accumulating/duplicating across chains.
         system_parts.push(instr.to_owned());
+    } else if let Some(prev_sys) = prior_system {
+        system_parts.push(prev_sys);
     }
 
     parse_responses_input(&raw.input, vault, &mut system_parts, &mut messages)?;
@@ -369,12 +372,17 @@ fn parse_input_item(
                 })?;
             let output = match obj.get("output") {
                 Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 Some(v) => v.to_string(),
                 None => String::new(),
             };
             messages.push(CanonicalMessage {
                 role: CanonicalRole::Tool,
-                content: String::new(),
+                content: output.clone(),
                 tool_calls: Vec::new(),
                 tool_result: Some(ToolResult {
                     tool_call_id: call_id.to_owned(),
@@ -480,7 +488,11 @@ fn parse_responses_tools(raw: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>,
                 "unsupported Responses tool type '{kind}'"
             )));
         }
-        let name = obj
+        let fn_source = obj
+            .get("function")
+            .and_then(Value::as_object)
+            .unwrap_or(obj);
+        let name = fn_source
             .get("name")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -488,14 +500,19 @@ fn parse_responses_tools(raw: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>,
             .ok_or_else(|| {
                 ProtocolError::InvalidRequest("Responses function tool requires name".to_owned())
             })?;
-        let description = obj
+        let description = fn_source
             .get("description")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let input_schema = obj
-            .get("parameters")
-            .cloned()
-            .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        let input_schema = match fn_source.get("parameters") {
+            None | Some(Value::Null) => json!({"type": "object", "properties": {}}),
+            Some(v @ Value::Object(_)) => v.clone(),
+            Some(_) => {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "Responses function tool '{name}' parameters must be a JSON object"
+                )));
+            }
+        };
         out.push(ToolDefinition {
             name: name.to_owned(),
             description,
@@ -527,8 +544,20 @@ fn parse_responses_tool_choice(
             ))),
         },
         Some(Value::Object(map)) => {
+            if let Some(kind) = map.get("type").and_then(Value::as_str)
+                && kind != "function"
+            {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "unsupported Responses object tool_choice type '{kind}'"
+                )));
+            }
             let name = map
                 .get("name")
+                .or_else(|| {
+                    map.get("function")
+                        .and_then(Value::as_object)
+                        .and_then(|f| f.get("name"))
+                })
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| {
@@ -563,9 +592,15 @@ fn parse_responses_text_format(raw_text: Option<&Value>) -> Result<OutputFormat,
                 .and_then(Value::as_str)
                 .unwrap_or("response")
                 .to_owned();
-            let schema = format.get("schema").cloned().ok_or_else(|| {
-                ProtocolError::InvalidRequest("text.format json_schema requires schema".to_owned())
-            })?;
+            let schema = format
+                .get("schema")
+                .filter(|v| v.is_object())
+                .cloned()
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "text.format json_schema requires object schema".to_owned(),
+                    )
+                })?;
             let strict = format
                 .get("strict")
                 .and_then(Value::as_bool)
@@ -655,8 +690,12 @@ pub struct OpenAiResponsesStreamEncoder {
     model: String,
     created_at: u64,
     text_buf: String,
-    message_item_opened: bool,
-    active_calls: Vec<(String, String, String)>,
+    message_output_index: Option<usize>,
+    next_output_index: usize,
+    active_calls: Vec<(String, String, String, Option<usize>)>,
+    sealed_signatures: Vec<String>,
+    vault: Option<Arc<ReasoningVault>>,
+    seq: u64,
     usage: Usage,
     finished: bool,
 }
@@ -668,30 +707,59 @@ impl OpenAiResponsesStreamEncoder {
             model,
             created_at,
             text_buf: String::new(),
-            message_item_opened: false,
+            message_output_index: None,
+            next_output_index: 0,
             active_calls: Vec::new(),
+            sealed_signatures: Vec::new(),
+            vault: None,
+            seq: 0,
             usage: Usage::default(),
             finished: false,
         }
+    }
+
+    pub fn with_vault(mut self, vault: Arc<ReasoningVault>) -> Self {
+        self.vault = Some(vault);
+        self
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        let current = self.seq;
+        self.seq = self.seq.saturating_add(1);
+        current
     }
 }
 
 impl SseEncoder for OpenAiResponsesStreamEncoder {
     fn start_frames(&mut self) -> Vec<String> {
-        vec![format_sse_event(
-            "response.created",
-            &json!({
-                "type": "response.created",
-                "response": {
-                    "id": self.id,
-                    "object": "response",
-                    "created_at": self.created_at,
-                    "status": "in_progress",
-                    "model": self.model,
-                    "output": [],
-                }
-            }),
-        )]
+        let base_resp = json!({
+            "id": self.id,
+            "object": "response",
+            "created_at": self.created_at,
+            "status": "in_progress",
+            "model": self.model,
+            "output": [],
+        });
+        let seq0 = self.next_seq();
+        let seq1 = self.next_seq();
+        vec![
+            format_sse_event(
+                "response.created",
+                &json!({
+                    "type": "response.created",
+                    "sequence_number": seq0,
+                    "response": base_resp,
+                }),
+            ),
+            format_sse_event(
+                "response.in_progress",
+                &json!({
+                    "type": "response.in_progress",
+                    "sequence_number": seq1,
+                    "response": base_resp,
+                }),
+            ),
+        ]
     }
 
     fn encode_frame(
@@ -703,58 +771,112 @@ impl SseEncoder for OpenAiResponsesStreamEncoder {
         }
         let mut frames = Vec::new();
         match event {
+            CanonicalEvent::BackendSelected(_) => {}
             CanonicalEvent::TextDelta(delta) => {
-                if !self.message_item_opened {
-                    self.message_item_opened = true;
-                    frames.push(format_sse_event(
-                        "response.output_item.added",
-                        &json!({
-                            "type": "response.output_item.added",
-                            "output_index": 0,
-                            "item": {
-                                "id": format!("msg_{}", self.id),
-                                "type": "message",
-                                "status": "in_progress",
-                                "role": "assistant",
-                                "content": [],
-                            }
-                        }),
-                    ));
-                    frames.push(format_sse_event(
-                        "response.content_part.added",
-                        &json!({
-                            "type": "response.content_part.added",
-                            "item_id": format!("msg_{}", self.id),
-                            "output_index": 0,
-                            "content_index": 0,
-                            "part": { "type": "output_text", "text": "", "annotations": [] }
-                        }),
-                    ));
-                }
+                let msg_out_idx = match self.message_output_index {
+                    Some(idx) => idx,
+                    None => {
+                        let idx = self.next_output_index;
+                        self.next_output_index += 1;
+                        self.message_output_index = Some(idx);
+                        let seq_item = self.next_seq();
+                        frames.push(format_sse_event(
+                            "response.output_item.added",
+                            &json!({
+                                "type": "response.output_item.added",
+                                "sequence_number": seq_item,
+                                "output_index": idx,
+                                "item": {
+                                    "id": format!("msg_{}", self.id),
+                                    "type": "message",
+                                    "status": "in_progress",
+                                    "role": "assistant",
+                                    "content": [],
+                                }
+                            }),
+                        ));
+                        let seq_part = self.next_seq();
+                        frames.push(format_sse_event(
+                            "response.content_part.added",
+                            &json!({
+                                "type": "response.content_part.added",
+                                "sequence_number": seq_part,
+                                "item_id": format!("msg_{}", self.id),
+                                "output_index": idx,
+                                "content_index": 0,
+                                "part": { "type": "output_text", "text": "", "annotations": [] }
+                            }),
+                        ));
+                        idx
+                    }
+                };
                 self.text_buf.push_str(&delta);
+                let seq_delta = self.next_seq();
                 frames.push(format_sse_event(
                     "response.output_text.delta",
                     &json!({
                         "type": "response.output_text.delta",
+                        "sequence_number": seq_delta,
                         "item_id": format!("msg_{}", self.id),
-                        "output_index": 0,
+                        "output_index": msg_out_idx,
                         "content_index": 0,
                         "delta": delta,
                     }),
                 ));
             }
-            CanonicalEvent::ReasoningSignature(_) => {}
+            CanonicalEvent::ReasoningSignature(sig) => {
+                let handle = match &self.vault {
+                    Some(vault) => vault.seal(sig),
+                    None => (!sig.data.is_empty()).then_some(sig.data),
+                };
+                if let Some(h) = handle {
+                    let sig_idx = self.sealed_signatures.len();
+                    self.sealed_signatures.push(h.clone());
+                    let out_idx = self.next_output_index;
+                    self.next_output_index += 1;
+                    let item = json!({
+                        "id": format!("rs_{sig_idx}_{}", self.id),
+                        "type": "reasoning",
+                        "summary": [],
+                        "encrypted_content": h,
+                        "status": "completed",
+                    });
+                    let seq_add = self.next_seq();
+                    frames.push(format_sse_event(
+                        "response.output_item.added",
+                        &json!({
+                            "type": "response.output_item.added",
+                            "sequence_number": seq_add,
+                            "output_index": out_idx,
+                            "item": item,
+                        }),
+                    ));
+                    let seq_done = self.next_seq();
+                    frames.push(format_sse_event(
+                        "response.output_item.done",
+                        &json!({
+                            "type": "response.output_item.done",
+                            "sequence_number": seq_done,
+                            "output_index": out_idx,
+                            "item": item,
+                        }),
+                    ));
+                }
+            }
             CanonicalEvent::ToolCallStart { index, id, name } => {
                 while self.active_calls.len() <= index {
                     self.active_calls
-                        .push((String::new(), String::new(), String::new()));
+                        .push((String::new(), String::new(), String::new(), None));
                 }
-                self.active_calls[index] = (id.clone(), name.clone(), String::new());
-                let out_idx = usize::from(self.message_item_opened) + index;
+                let out_idx = self.next_output_index;
+                self.next_output_index += 1;
+                self.active_calls[index] = (id.clone(), name.clone(), String::new(), Some(out_idx));
+                let seq_add = self.next_seq();
                 frames.push(format_sse_event(
                     "response.output_item.added",
                     &json!({
                         "type": "response.output_item.added",
+                        "sequence_number": seq_add,
                         "output_index": out_idx,
                         "item": {
                             "id": format!("fc_{id}"),
@@ -771,13 +893,16 @@ impl SseEncoder for OpenAiResponsesStreamEncoder {
                 index,
                 arguments_json,
             } => {
-                if let Some((call_id, _, buf)) = self.active_calls.get_mut(index) {
+                if let Some((call_id, _, buf, out_idx)) = self.active_calls.get_mut(index) {
                     buf.push_str(&arguments_json);
-                    let out_idx = usize::from(self.message_item_opened) + index;
+                    let call_id = call_id.clone();
+                    let out_idx = out_idx.unwrap_or(index);
+                    let seq_delta = self.next_seq();
                     frames.push(format_sse_event(
                         "response.function_call_arguments.delta",
                         &json!({
                             "type": "response.function_call_arguments.delta",
+                            "sequence_number": seq_delta,
                             "item_id": format!("fc_{call_id}"),
                             "output_index": out_idx,
                             "delta": arguments_json,
@@ -786,21 +911,26 @@ impl SseEncoder for OpenAiResponsesStreamEncoder {
                 }
             }
             CanonicalEvent::ToolCallEnd { index } => {
-                if let Some((call_id, name, args)) = self.active_calls.get(index) {
-                    let out_idx = usize::from(self.message_item_opened) + index;
+                if let Some((call_id, name, args, out_idx)) = self.active_calls.get(index).cloned()
+                {
+                    let out_idx = out_idx.unwrap_or(index);
+                    let seq_args = self.next_seq();
                     frames.push(format_sse_event(
                         "response.function_call_arguments.done",
                         &json!({
                             "type": "response.function_call_arguments.done",
+                            "sequence_number": seq_args,
                             "item_id": format!("fc_{call_id}"),
                             "output_index": out_idx,
                             "arguments": args,
                         }),
                     ));
+                    let seq_done = self.next_seq();
                     frames.push(format_sse_event(
                         "response.output_item.done",
                         &json!({
                             "type": "response.output_item.done",
+                            "sequence_number": seq_done,
                             "output_index": out_idx,
                             "item": {
                                 "id": format!("fc_{call_id}"),
@@ -826,10 +956,12 @@ impl SseEncoder for OpenAiResponsesStreamEncoder {
 
     fn error_frames(&mut self, message: &str) -> Vec<String> {
         self.finished = true;
+        let seq = self.next_seq();
         vec![format_sse_event(
             "response.failed",
             &json!({
                 "type": "response.failed",
+                "sequence_number": seq,
                 "response": {
                     "id": self.id,
                     "object": "response",
@@ -852,22 +984,42 @@ impl OpenAiResponsesStreamEncoder {
     fn build_completion_frames(&mut self, stop_reason: StopReason) -> Vec<String> {
         self.finished = true;
         let mut frames = Vec::new();
-        if self.message_item_opened {
+        if let Some(msg_out_idx) = self.message_output_index {
+            let seq_text = self.next_seq();
             frames.push(format_sse_event(
                 "response.output_text.done",
                 &json!({
                     "type": "response.output_text.done",
+                    "sequence_number": seq_text,
                     "item_id": format!("msg_{}", self.id),
-                    "output_index": 0,
+                    "output_index": msg_out_idx,
                     "content_index": 0,
                     "text": self.text_buf,
                 }),
             ));
+            let seq_part = self.next_seq();
+            frames.push(format_sse_event(
+                "response.content_part.done",
+                &json!({
+                    "type": "response.content_part.done",
+                    "sequence_number": seq_part,
+                    "item_id": format!("msg_{}", self.id),
+                    "output_index": msg_out_idx,
+                    "content_index": 0,
+                    "part": {
+                        "type": "output_text",
+                        "text": self.text_buf,
+                        "annotations": [],
+                    }
+                }),
+            ));
+            let seq_item = self.next_seq();
             frames.push(format_sse_event(
                 "response.output_item.done",
                 &json!({
                     "type": "response.output_item.done",
-                    "output_index": 0,
+                    "sequence_number": seq_item,
+                    "output_index": msg_out_idx,
                     "item": {
                         "id": format!("msg_{}", self.id),
                         "type": "message",
@@ -885,8 +1037,8 @@ impl OpenAiResponsesStreamEncoder {
         let tool_calls: Vec<ToolCall> = self
             .active_calls
             .iter()
-            .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
-            .map(|(id, name, args)| ToolCall {
+            .filter(|(id, name, _, _)| !id.is_empty() && !name.is_empty())
+            .map(|(id, name, args, _)| ToolCall {
                 id: id.clone(),
                 name: name.clone(),
                 arguments: serde_json::from_str(args).unwrap_or_else(|_| Value::Object(Map::new())),
@@ -898,14 +1050,21 @@ impl OpenAiResponsesStreamEncoder {
             self.created_at,
             self.text_buf.clone(),
             tool_calls,
-            &[],
+            &self.sealed_signatures,
             self.usage,
             stop_reason,
         );
+        let terminal_event = if stop_reason == StopReason::MaxTokens {
+            "response.incomplete"
+        } else {
+            "response.completed"
+        };
+        let seq_done = self.next_seq();
         frames.push(format_sse_event(
-            "response.completed",
+            terminal_event,
             &json!({
-                "type": "response.completed",
+                "type": terminal_event,
+                "sequence_number": seq_done,
                 "response": response_obj,
             }),
         ));

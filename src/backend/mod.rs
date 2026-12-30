@@ -140,6 +140,13 @@ impl AnyBackend {
             _ => Err("cooldown reset requires running subrun with --pool".to_owned()),
         }
     }
+
+    pub fn local_preroute_config(&self) -> Option<&crate::config::LocalPreRouteConfig> {
+        match self {
+            Self::Hybrid(h) => Some(h.config()),
+            _ => None,
+        }
+    }
 }
 
 impl Backend for AnyBackend {
@@ -197,6 +204,7 @@ pub fn render_prompt_with_system(req: &CanonicalRequest, include_system: bool) -
         && req.messages[0].role == CanonicalRole::User
         && req.messages[0].tool_calls.is_empty()
         && req.messages[0].tool_result.is_none()
+        && req.messages[0].images.is_empty()
     {
         return req.messages[0].content.clone();
     }

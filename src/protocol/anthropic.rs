@@ -1,12 +1,16 @@
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::domain::{
     BlockKind, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
-    MAX_IMAGES_PER_REQUEST, OutputFormat, StopReason, StreamPhase, StreamTransitionError, ToolCall,
-    ToolChoice, ToolDefinition, ToolResult, Usage, validate_image_attachment,
+    MAX_IMAGES_PER_REQUEST, OutputFormat, ReasoningSignature, ReasoningSignatureKind, StopReason,
+    StreamPhase, StreamTransitionError, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
+    validate_image_attachment,
 };
 use crate::protocol::ProtocolError;
+use crate::protocol::reasoning_vault::ReasoningVault;
 use crate::protocol::sse::{SseEncoder, format_sse_event};
 
 const DEFAULT_MODEL: &str = "claude-sonnet-4-5";
@@ -37,6 +41,14 @@ struct RawAnthropicMessage {
 
 /// Parses an Anthropic `/v1/messages` JSON body into a [`CanonicalRequest`].
 pub fn parse_messages_request(body: &[u8]) -> Result<CanonicalRequest, ProtocolError> {
+    parse_messages_request_with_vault(body, None)
+}
+
+/// Parses an Anthropic `/v1/messages` JSON body, unsealing vaulted reasoning handles when present.
+pub fn parse_messages_request_with_vault(
+    body: &[u8],
+    vault: Option<&ReasoningVault>,
+) -> Result<CanonicalRequest, ProtocolError> {
     let raw: RawAnthropicRequest = serde_json::from_slice(body)?;
     if raw.messages.is_empty() {
         return Err(ProtocolError::InvalidRequest(
@@ -54,7 +66,7 @@ pub fn parse_messages_request(body: &[u8]) -> Result<CanonicalRequest, ProtocolE
     for msg in raw.messages {
         match msg.role.as_str() {
             "user" => parse_user_message(&msg.content, &mut messages, &mut total_images)?,
-            "assistant" => messages.push(parse_assistant_message(&msg.content)?),
+            "assistant" => messages.push(parse_assistant_message(&msg.content, vault)?),
             other => {
                 return Err(ProtocolError::InvalidRequest(format!(
                     "unsupported Anthropic message role: {other}"
@@ -168,6 +180,11 @@ fn parse_anthropic_tool_choice(
         }
     };
 
+    if matches!(choice, ToolChoice::Required) && tools.is_empty() {
+        return Err(ProtocolError::InvalidRequest(
+            "Anthropic tool_choice 'any' requires at least one tool".to_owned(),
+        ));
+    }
     if let ToolChoice::Tool(ref name) = choice
         && !tools.iter().any(|t| &t.name == name)
     {
@@ -364,7 +381,10 @@ fn parse_user_message(
     }
 }
 
-fn parse_assistant_message(value: &Value) -> Result<CanonicalMessage, ProtocolError> {
+fn parse_assistant_message(
+    value: &Value,
+    vault: Option<&ReasoningVault>,
+) -> Result<CanonicalMessage, ProtocolError> {
     match value {
         Value::Null => Ok(CanonicalMessage::text(
             CanonicalRole::Assistant,
@@ -386,21 +406,27 @@ fn parse_assistant_message(value: &Value) -> Result<CanonicalMessage, ProtocolEr
                         if let Some(sig) = block.get("signature").and_then(Value::as_str)
                             && !sig.is_empty()
                         {
-                            reasoning_signatures.push(crate::domain::ReasoningSignature {
-                                kind:
-                                    crate::domain::ReasoningSignatureKind::AnthropicSignatureDelta,
-                                data: sig.to_owned(),
+                            let unsealed = vault.and_then(|v| v.unseal(sig)).unwrap_or_else(|| {
+                                ReasoningSignature {
+                                    kind: ReasoningSignatureKind::AnthropicSignatureDelta,
+                                    data: sig.to_owned(),
+                                }
                             });
+                            reasoning_signatures.push(unsealed);
                         }
                     }
                     Some("redacted_thinking") => {
                         if let Some(data) = block.get("data").and_then(Value::as_str)
                             && !data.is_empty()
                         {
-                            reasoning_signatures.push(crate::domain::ReasoningSignature {
-                                kind: crate::domain::ReasoningSignatureKind::AnthropicRedactedThinking,
-                                data: data.to_owned(),
-                            });
+                            let unsealed =
+                                vault.and_then(|v| v.unseal(data)).unwrap_or_else(|| {
+                                    ReasoningSignature {
+                                        kind: ReasoningSignatureKind::AnthropicRedactedThinking,
+                                        data: data.to_owned(),
+                                    }
+                                });
+                            reasoning_signatures.push(unsealed);
                         }
                     }
                     Some("tool_use") => {
@@ -528,8 +554,46 @@ pub fn encode_non_streaming_response(
     usage: Usage,
     stop_reason: StopReason,
 ) -> Value {
-    let mut content = Vec::with_capacity(tool_calls.len() + 1);
-    if !text.is_empty() || tool_calls.is_empty() {
+    encode_non_streaming_response_with_signatures(
+        id,
+        model,
+        text,
+        tool_calls,
+        &[],
+        usage,
+        stop_reason,
+    )
+}
+
+/// Encodes a non-streaming Anthropic Messages response including vaulted reasoning blocks.
+pub fn encode_non_streaming_response_with_signatures(
+    id: &str,
+    model: &str,
+    text: String,
+    tool_calls: Vec<ToolCall>,
+    sealed_signatures: &[(ReasoningSignatureKind, String)],
+    usage: Usage,
+    stop_reason: StopReason,
+) -> Value {
+    let mut content = Vec::with_capacity(sealed_signatures.len() + tool_calls.len() + 1);
+    for (kind, handle) in sealed_signatures {
+        match kind {
+            ReasoningSignatureKind::AnthropicRedactedThinking => {
+                content.push(json!({
+                    "type": "redacted_thinking",
+                    "data": handle,
+                }));
+            }
+            _ => {
+                content.push(json!({
+                    "type": "thinking",
+                    "thinking": "",
+                    "signature": handle,
+                }));
+            }
+        }
+    }
+    if !text.is_empty() || (tool_calls.is_empty() && sealed_signatures.is_empty()) {
         content.push(json!({
             "type": "text",
             "text": text,
@@ -565,6 +629,7 @@ pub struct AnthropicStreamEncoder {
     model: String,
     phase: StreamPhase,
     usage: Usage,
+    vault: Option<Arc<ReasoningVault>>,
 }
 
 impl AnthropicStreamEncoder {
@@ -574,7 +639,13 @@ impl AnthropicStreamEncoder {
             model,
             phase: StreamPhase::Pending,
             usage: Usage::default(),
+            vault: None,
         }
+    }
+
+    pub fn with_vault(mut self, vault: Arc<ReasoningVault>) -> Self {
+        self.vault = Some(vault);
+        self
     }
 
     pub fn phase(&self) -> StreamPhase {
@@ -608,15 +679,24 @@ impl AnthropicStreamEncoder {
         event: CanonicalEvent,
     ) -> Result<Vec<String>, StreamTransitionError> {
         match event {
+            CanonicalEvent::BackendSelected(_) => Ok(Vec::new()),
             CanonicalEvent::ReasoningSignature(sig) => {
+                let kind = sig.kind;
+                let sealed_data = match &self.vault {
+                    Some(vault) => match vault.seal(sig) {
+                        Some(handle) => handle,
+                        None => return Ok(Vec::new()),
+                    },
+                    None => sig.data,
+                };
                 let mut out = Vec::new();
                 if self.phase.is_streaming() {
                     let closed_idx = self.phase.close_active_block()?;
                     out.push(self.block_stop_event(closed_idx));
                 }
                 let (block_idx, _) = self.phase.ensure_text_block()?;
-                match sig.kind {
-                    crate::domain::ReasoningSignatureKind::AnthropicRedactedThinking => {
+                match kind {
+                    ReasoningSignatureKind::AnthropicRedactedThinking => {
                         out.push(format_sse_event(
                             "content_block_start",
                             &json!({
@@ -624,7 +704,7 @@ impl AnthropicStreamEncoder {
                                 "index": block_idx,
                                 "content_block": {
                                     "type": "redacted_thinking",
-                                    "data": sig.data,
+                                    "data": sealed_data,
                                 }
                             }),
                         ));
@@ -648,7 +728,7 @@ impl AnthropicStreamEncoder {
                                 "index": block_idx,
                                 "delta": {
                                     "type": "signature_delta",
-                                    "signature": sig.data,
+                                    "signature": sealed_data,
                                 }
                             }),
                         ));
@@ -774,6 +854,12 @@ impl AnthropicStreamEncoder {
         if let Some(block_idx) = open_block {
             out.push(self.block_stop_event(block_idx));
         }
+        let mut usage_obj = json!({
+            "output_tokens": self.usage.output_tokens,
+        });
+        if self.usage.input_tokens > 0 {
+            usage_obj["input_tokens"] = json!(self.usage.input_tokens);
+        }
         out.push(format_sse_event(
             "message_delta",
             &json!({
@@ -782,9 +868,7 @@ impl AnthropicStreamEncoder {
                     "stop_reason": stop_reason_str(stop_reason),
                     "stop_sequence": Value::Null,
                 },
-                "usage": {
-                    "output_tokens": self.usage.output_tokens,
-                }
+                "usage": usage_obj,
             }),
         ));
         out.push(format_sse_event(

@@ -50,6 +50,8 @@ pub struct LocalPreRouteConfig {
     pub enabled: bool,
     pub url: String,
     pub model: String,
+    #[serde(default)]
+    pub token: Option<String>,
     #[serde(default = "default_preroute_max_prompt_chars")]
     pub max_prompt_chars: usize,
     #[serde(default = "default_preroute_max_messages")]
@@ -215,11 +217,11 @@ impl SubrunConfig {
         }
 
         if let Some(url) = self.vscode_lm.url.as_deref() {
-            validate_loopback_url(url)?;
+            validate_loopback_url_for("vscode_lm.url", url)?;
         }
 
         if let Some(pre) = &self.local_preroute {
-            validate_loopback_url(&pre.url)?;
+            validate_loopback_url_for("local_preroute.url", &pre.url)?;
             if pre.enabled && pre.model.trim().is_empty() {
                 return Err(ConfigError::Validation(
                     "local_preroute.model must not be empty when enabled".to_owned(),
@@ -336,26 +338,31 @@ pub fn merge_runtime_config(
 /// Validates that a `vscode_lm.url` points strictly to a loopback HTTP(S) endpoint
 /// (`127.0.0.0/8`, `[::1]`, or `localhost`), preventing bearer token exfiltration to remote hosts.
 pub fn validate_loopback_url(raw: &str) -> Result<(), ConfigError> {
+    validate_loopback_url_for("vscode_lm.url", raw)
+}
+
+/// Validates that `raw` (for config key `field_name`) points strictly to a loopback HTTP(S) endpoint.
+pub fn validate_loopback_url_for(field_name: &str, raw: &str) -> Result<(), ConfigError> {
     let trimmed = raw.trim();
     let rest = trimmed
         .strip_prefix("http://")
         .or_else(|| trimmed.strip_prefix("https://"))
         .ok_or_else(|| {
             ConfigError::Validation(format!(
-                "vscode_lm.url '{raw}' must start with http:// or https://"
+                "{field_name} '{raw}' must start with http:// or https://"
             ))
         })?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
         return Err(ConfigError::Validation(format!(
-            "vscode_lm.url '{raw}' has an invalid authority"
+            "{field_name} '{raw}' has an invalid authority"
         )));
     }
 
     let (host, port_opt) = if let Some(bracketed) = authority.strip_prefix('[') {
         let Some(end) = bracketed.find(']') else {
             return Err(ConfigError::Validation(format!(
-                "vscode_lm.url '{raw}' has an unclosed IPv6 host"
+                "{field_name} '{raw}' has an unclosed IPv6 host"
             )));
         };
         let host = &bracketed[..end];
@@ -365,7 +372,7 @@ pub fn validate_loopback_url(raw: &str) -> Result<(), ConfigError> {
         } else {
             let Some(port_str) = after.strip_prefix(':') else {
                 return Err(ConfigError::Validation(format!(
-                    "vscode_lm.url '{raw}' has trailing characters after IPv6 host"
+                    "{field_name} '{raw}' has trailing characters after IPv6 host"
                 )));
             };
             Some(port_str)
@@ -381,7 +388,7 @@ pub fn validate_loopback_url(raw: &str) -> Result<(), ConfigError> {
         && port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none()
     {
         return Err(ConfigError::Validation(format!(
-            "vscode_lm.url '{raw}' has an invalid port"
+            "{field_name} '{raw}' has an invalid port"
         )));
     }
 
@@ -397,7 +404,7 @@ pub fn validate_loopback_url(raw: &str) -> Result<(), ConfigError> {
 
     if !is_loopback {
         return Err(ConfigError::Validation(format!(
-            "vscode_lm.url '{raw}' must target a loopback host (127.0.0.1, [::1], or localhost)"
+            "{field_name} '{raw}' must target a loopback host (127.0.0.1, [::1], or localhost)"
         )));
     }
 

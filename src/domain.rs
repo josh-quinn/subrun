@@ -226,7 +226,12 @@ pub fn validate_image_attachment(
     media_type: &str,
     data_base64: &str,
 ) -> Result<ImageAttachment, String> {
-    let mime = media_type.trim().to_ascii_lowercase();
+    let raw_mime = media_type.trim().to_ascii_lowercase();
+    let mime = if raw_mime == "image/jpg" {
+        "image/jpeg".to_owned()
+    } else {
+        raw_mime
+    };
     if !matches!(
         mime.as_str(),
         "image/png" | "image/jpeg" | "image/webp" | "image/gif"
@@ -269,7 +274,8 @@ pub fn parse_image_data_uri(raw: &str) -> Result<ImageAttachment, String> {
     let Some((meta, data)) = rest.split_once(',') else {
         return Err("malformed data URI: missing comma separator".to_owned());
     };
-    let Some(mime) = meta.strip_suffix(";base64") else {
+    let meta_lower = meta.trim().to_ascii_lowercase();
+    let Some(mime) = meta_lower.strip_suffix(";base64") else {
         return Err("image data URI must specify ;base64 encoding".to_owned());
     };
     validate_image_attachment(mime, data)
@@ -341,6 +347,9 @@ pub enum StopReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanonicalEvent {
+    /// Emitted by routing wrappers (`PooledBackend`, `HybridPreRouteBackend`) to report
+    /// the concrete backend serving this stream for live telemetry attribution.
+    BackendSelected(String),
     TextDelta(String),
     ReasoningSignature(ReasoningSignature),
     ToolCallStart {

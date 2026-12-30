@@ -94,9 +94,9 @@ pub fn resolve_vscode_lm_token(
     config_token: Option<String>,
 ) -> Option<String> {
     cli_token
-        .filter(|s| !s.is_empty())
-        .or_else(|| env_token.filter(|s| !s.is_empty()))
-        .or_else(|| config_token.filter(|s| !s.is_empty()))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env_token.filter(|s| !s.trim().is_empty()))
+        .or_else(|| config_token.filter(|s| !s.trim().is_empty()))
 }
 
 /// Builds a configured single backend or [`PooledBackend`] from CLI overrides and optional JSON config.
@@ -192,6 +192,8 @@ pub fn build_child_env(
     let mut env = vec![
         ("OPENAI_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
         ("ANTHROPIC_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
+        ("GEMINI_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
+        ("GOOGLE_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
         ("HTTPS_PROXY".to_owned(), proxy_url.clone()),
         ("HTTP_PROXY".to_owned(), proxy_url),
         ("NO_PROXY".to_owned(), "127.0.0.1,localhost".to_owned()),
@@ -210,6 +212,10 @@ pub fn build_child_env(
         ));
         env.push((
             "ANTHROPIC_BASE_URL".to_owned(),
+            format!("http://127.0.0.1:{http_port}"),
+        ));
+        env.push((
+            "GOOGLE_GEMINI_BASE_URL".to_owned(),
             format!("http://127.0.0.1:{http_port}"),
         ));
     }
@@ -310,8 +316,8 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     );
 
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .args(&electron_args)
+    cmd.args(&electron_args)
+        .args(args)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -319,6 +325,7 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     if opts.mitm_only {
         cmd.env_remove("OPENAI_BASE_URL");
         cmd.env_remove("ANTHROPIC_BASE_URL");
+        cmd.env_remove("GOOGLE_GEMINI_BASE_URL");
     }
 
     for (k, v) in build_child_env(http_port, mitm_port, &bundle, opts.mitm_only) {
@@ -620,9 +627,11 @@ fn print_serve_instructions(
     eprintln!("  CA bundle   : {merged}");
     eprintln!();
     eprintln!("Host shell:");
-    eprintln!("  export OPENAI_API_KEY={DUMMY_API_KEY} ANTHROPIC_API_KEY={DUMMY_API_KEY}");
     eprintln!(
-        "  export OPENAI_BASE_URL=http://127.0.0.1:{http_port}/v1 ANTHROPIC_BASE_URL=http://127.0.0.1:{http_port}"
+        "  export OPENAI_API_KEY={DUMMY_API_KEY} ANTHROPIC_API_KEY={DUMMY_API_KEY} GEMINI_API_KEY={DUMMY_API_KEY} GOOGLE_API_KEY={DUMMY_API_KEY}"
+    );
+    eprintln!(
+        "  export OPENAI_BASE_URL=http://127.0.0.1:{http_port}/v1 ANTHROPIC_BASE_URL=http://127.0.0.1:{http_port} GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:{http_port}"
     );
     eprintln!(
         "  export HTTPS_PROXY=http://127.0.0.1:{mitm_port} HTTP_PROXY=http://127.0.0.1:{mitm_port} NO_PROXY=127.0.0.1,localhost"

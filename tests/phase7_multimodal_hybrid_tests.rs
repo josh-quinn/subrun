@@ -351,6 +351,7 @@ async fn hybrid_preroute_routes_short_turns_locally_and_falls_back_pre_stream() 
         enabled: true,
         url: format!("http://{addr}/v1/chat/completions"),
         model: "qwen2.5-coder:3b".to_owned(),
+        token: None,
         max_prompt_chars: 120,
         max_messages: 4,
         allow_tools: false,
