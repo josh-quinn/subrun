@@ -2,9 +2,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::domain::{
-    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat,
-    ReasoningSignature, ReasoningSignatureKind, StopReason, StreamTransitionError, ToolCall,
-    ToolChoice, ToolDefinition, ToolResult, Usage,
+    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
+    MAX_IMAGES_PER_REQUEST, OutputFormat, ReasoningSignature, ReasoningSignatureKind, StopReason,
+    StreamTransitionError, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
+    validate_image_attachment,
 };
 use crate::protocol::ProtocolError;
 use crate::protocol::reasoning_vault::ReasoningVault;
@@ -82,6 +83,7 @@ pub fn parse_gemini_request(
 
     let mut messages = Vec::new();
     let mut call_counter = 0usize;
+    let mut total_images = 0usize;
     for content in &raw.contents {
         let Some(obj) = content.as_object() else {
             return Err(ProtocolError::InvalidRequest(
@@ -106,10 +108,44 @@ pub fn parse_gemini_request(
         let mut tool_calls = Vec::new();
         let mut tool_results = Vec::new();
         let mut signatures = Vec::new();
+        let mut images: Vec<ImageAttachment> = Vec::new();
 
         for part in parts {
             if let Some(t) = part.get("text").and_then(Value::as_str) {
                 text_parts.push(t.to_owned());
+            }
+            if part.get("fileData").is_some() || part.get("file_data").is_some() {
+                return Err(ProtocolError::InvalidRequest(
+                    "remote Gemini fileData URIs are not allowed; use inlineData base64 images"
+                        .to_owned(),
+                ));
+            }
+            if let Some(inline) = part
+                .get("inlineData")
+                .or_else(|| part.get("inline_data"))
+                .and_then(Value::as_object)
+            {
+                let mime = inline
+                    .get("mimeType")
+                    .or_else(|| inline.get("mime_type"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ProtocolError::InvalidRequest(
+                            "Gemini inlineData missing mimeType".to_owned(),
+                        )
+                    })?;
+                let data = inline.get("data").and_then(Value::as_str).ok_or_else(|| {
+                    ProtocolError::InvalidRequest("Gemini inlineData missing data".to_owned())
+                })?;
+                let img =
+                    validate_image_attachment(mime, data).map_err(ProtocolError::InvalidRequest)?;
+                total_images += 1;
+                if total_images > MAX_IMAGES_PER_REQUEST {
+                    return Err(ProtocolError::InvalidRequest(format!(
+                        "request exceeds maximum of {MAX_IMAGES_PER_REQUEST} images"
+                    )));
+                }
+                images.push(img);
             }
             if let Some(sig_raw) = part
                 .get("thoughtSignature")
@@ -186,10 +222,18 @@ pub fn parse_gemini_request(
                     tool_calls: Vec::new(),
                     tool_result: Some(tr),
                     reasoning_signatures: Vec::new(),
+                    images: Vec::new(),
                 });
             }
-            if !text_parts.is_empty() {
-                messages.push(CanonicalMessage::text(role, text_parts.join("\n")));
+            if !text_parts.is_empty() || !images.is_empty() {
+                messages.push(CanonicalMessage {
+                    role,
+                    content: text_parts.join("\n"),
+                    tool_calls: Vec::new(),
+                    tool_result: None,
+                    reasoning_signatures: Vec::new(),
+                    images,
+                });
             }
         } else {
             messages.push(CanonicalMessage {
@@ -198,6 +242,7 @@ pub fn parse_gemini_request(
                 tool_calls,
                 tool_result: None,
                 reasoning_signatures: signatures,
+                images,
             });
         }
     }

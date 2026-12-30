@@ -31,7 +31,7 @@ enum Commands {
     Exec {
         #[arg(long, value_enum, conflicts_with = "pool")]
         backend: Option<BackendId>,
-        /// Comma-separated pool order (e.g. claude,copilot,agy,vscode-lm).
+        /// Comma-separated pool order (e.g. claude,copilot,agy,codex-acp,gemini,vscode-lm).
         #[arg(long, value_name = "BACKENDS", conflicts_with = "backend")]
         pool: Option<String>,
         /// Optional JSON config path (defaults to ~/.config/subrun/config.json when present).
@@ -62,7 +62,7 @@ enum Commands {
     Container {
         #[arg(long, value_enum, conflicts_with = "pool")]
         backend: Option<BackendId>,
-        /// Comma-separated pool order (e.g. claude,copilot,agy,vscode-lm).
+        /// Comma-separated pool order (e.g. claude,copilot,agy,codex-acp,gemini,vscode-lm).
         #[arg(long, value_name = "BACKENDS", conflicts_with = "backend")]
         pool: Option<String>,
         /// Optional JSON config path (defaults to ~/.config/subrun/config.json when present).
@@ -88,7 +88,7 @@ enum Commands {
     Serve {
         #[arg(long, value_enum, conflicts_with = "pool")]
         backend: Option<BackendId>,
-        /// Comma-separated pool order (e.g. claude,copilot,agy,vscode-lm).
+        /// Comma-separated pool order (e.g. claude,copilot,agy,codex-acp,gemini,vscode-lm).
         #[arg(long, value_name = "BACKENDS", conflicts_with = "backend")]
         pool: Option<String>,
         /// Optional JSON config path (defaults to ~/.config/subrun/config.json when present).

@@ -23,6 +23,9 @@ pub enum BackendId {
     Claude,
     Copilot,
     Agy,
+    #[value(name = "codex-acp")]
+    CodexAcp,
+    Gemini,
     #[value(name = "vscode-lm")]
     VscodeLm,
 }
@@ -33,6 +36,8 @@ impl BackendId {
             Self::Claude => "claude",
             Self::Copilot => "copilot",
             Self::Agy => "agy",
+            Self::CodexAcp => "codex-acp",
+            Self::Gemini => "gemini",
             Self::VscodeLm => "vscode-lm",
         }
     }
@@ -206,6 +211,70 @@ pub struct ReasoningSignature {
     pub data: String,
 }
 
+pub const MAX_IMAGE_BASE64_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_IMAGES_PER_REQUEST: usize = 8;
+
+/// Bounded inline image attachment forwarded across multimodal wire protocols and backends (WIRE-04).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ImageAttachment {
+    pub media_type: String,
+    pub data_base64: String,
+}
+
+/// Validates an inline base64 image payload against allowlisted MIME types and size limits.
+pub fn validate_image_attachment(
+    media_type: &str,
+    data_base64: &str,
+) -> Result<ImageAttachment, String> {
+    let mime = media_type.trim().to_ascii_lowercase();
+    if !matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        return Err(format!(
+            "unsupported image media_type '{media_type}' (allowed: image/png, image/jpeg, image/webp, image/gif)"
+        ));
+    }
+    let cleaned: String = data_base64.chars().filter(|c| !c.is_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Err("image base64 payload must not be empty".to_owned());
+    }
+    if cleaned.len() > MAX_IMAGE_BASE64_BYTES {
+        return Err(format!(
+            "image base64 payload exceeds {} byte limit",
+            MAX_IMAGE_BASE64_BYTES
+        ));
+    }
+    if !cleaned
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'))
+    {
+        return Err("image base64 payload contains invalid characters".to_owned());
+    }
+    Ok(ImageAttachment {
+        media_type: mime,
+        data_base64: cleaned,
+    })
+}
+
+/// Parses a `data:image/<type>;base64,<payload>` URI fail-closed, rejecting remote URLs (SSRF).
+pub fn parse_image_data_uri(raw: &str) -> Result<ImageAttachment, String> {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("data:") else {
+        return Err(
+            "only inline data:image/*;base64,... URIs are permitted (remote image URLs are blocked)"
+                .to_owned(),
+        );
+    };
+    let Some((meta, data)) = rest.split_once(',') else {
+        return Err("malformed data URI: missing comma separator".to_owned());
+    };
+    let Some(mime) = meta.strip_suffix(";base64") else {
+        return Err("image data URI must specify ;base64 encoding".to_owned());
+    };
+    validate_image_attachment(mime, data)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalMessage {
     pub role: CanonicalRole,
@@ -213,6 +282,7 @@ pub struct CanonicalMessage {
     pub tool_calls: Vec<ToolCall>,
     pub tool_result: Option<ToolResult>,
     pub reasoning_signatures: Vec<ReasoningSignature>,
+    pub images: Vec<ImageAttachment>,
 }
 
 impl CanonicalMessage {
@@ -223,6 +293,7 @@ impl CanonicalMessage {
             tool_calls: Vec::new(),
             tool_result: None,
             reasoning_signatures: Vec::new(),
+            images: Vec::new(),
         }
     }
 }

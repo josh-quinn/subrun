@@ -832,6 +832,7 @@ async fn handle_openai_responses<B: Backend + 'static>(
                         tool_calls: collected.tool_calls.clone(),
                         tool_result: None,
                         reasoning_signatures: collected.reasoning_signatures.clone(),
+                        images: Vec::new(),
                     });
                     state
                         .response_store
@@ -955,6 +956,7 @@ fn tap_responses_store_stream(
                 tool_calls,
                 tool_result: None,
                 reasoning_signatures: sigs,
+                images: Vec::new(),
             });
             store.save(response_id, model, system, history);
         }

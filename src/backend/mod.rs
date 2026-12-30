@@ -1,5 +1,7 @@
 pub mod acp;
 pub mod claude_cli;
+pub mod gemini_cli;
+pub mod hybrid;
 pub mod pool;
 pub mod vscode_lm;
 
@@ -10,6 +12,8 @@ use tokio::sync::mpsc;
 
 use crate::backend::acp::{AcpBackend, AcpConfig};
 use crate::backend::claude_cli::ClaudeCliBackend;
+use crate::backend::gemini_cli::GeminiCliBackend;
+use crate::backend::hybrid::HybridPreRouteBackend;
 use crate::backend::pool::{BackendPoolStatus, PoolSnapshot, PoolWindowSnapshot, PooledBackend};
 use crate::backend::vscode_lm::VscodeLmBackend;
 use crate::config::ModelAliasTarget;
@@ -42,8 +46,10 @@ pub trait Backend: Send + Sync {
 pub enum AnyBackend {
     Claude(ClaudeCliBackend),
     Acp(AcpBackend),
+    Gemini(GeminiCliBackend),
     VscodeLm(VscodeLmBackend),
     Pool(Box<PooledBackend<AnyBackend>>),
+    Hybrid(Box<HybridPreRouteBackend<AnyBackend>>),
 }
 
 impl AnyBackend {
@@ -71,6 +77,12 @@ impl AnyBackend {
             BackendId::Agy => Ok(Self::Acp(AcpBackend::new(
                 AcpConfig::agy().with_tool_bridge(tool_bridge),
             ))),
+            BackendId::CodexAcp => Ok(Self::Acp(AcpBackend::new(
+                AcpConfig::codex().with_tool_bridge(tool_bridge),
+            ))),
+            BackendId::Gemini => Ok(Self::Gemini(
+                GeminiCliBackend::default().with_tool_bridge(tool_bridge),
+            )),
             BackendId::VscodeLm => Ok(Self::VscodeLm(
                 VscodeLmBackend::new(vscode_lm_url)?
                     .with_bearer_token(vscode_lm_token)
@@ -82,6 +94,7 @@ impl AnyBackend {
     pub fn snapshot_for_ui(&self, primary_backend: BackendId) -> PoolSnapshot {
         match self {
             Self::Pool(pool) => pool.snapshot(),
+            Self::Hybrid(h) => h.inner().snapshot_for_ui(primary_backend),
             _ => PoolSnapshot {
                 is_pool: false,
                 sticky_sessions: 0,
@@ -103,6 +116,7 @@ impl AnyBackend {
     pub fn set_pinned_backend(&self, backend: Option<BackendId>) -> Result<PoolSnapshot, String> {
         match self {
             Self::Pool(pool) => pool.set_pinned_backend(backend),
+            Self::Hybrid(h) => h.inner().set_pinned_backend(backend),
             _ => Err("pinning requires running subrun with --pool".to_owned()),
         }
     }
@@ -114,6 +128,7 @@ impl AnyBackend {
     ) -> Result<PoolSnapshot, String> {
         match self {
             Self::Pool(pool) => pool.set_backend_drained(backend, drained),
+            Self::Hybrid(h) => h.inner().set_backend_drained(backend, drained),
             _ => Err("draining requires running subrun with --pool".to_owned()),
         }
     }
@@ -121,6 +136,7 @@ impl AnyBackend {
     pub fn clear_backend_cooldown(&self, backend: BackendId) -> Result<PoolSnapshot, String> {
         match self {
             Self::Pool(pool) => pool.clear_backend_cooldown(backend),
+            Self::Hybrid(h) => h.inner().clear_backend_cooldown(backend),
             _ => Err("cooldown reset requires running subrun with --pool".to_owned()),
         }
     }
@@ -137,8 +153,10 @@ impl Backend for AnyBackend {
             match self {
                 Self::Claude(b) => b.complete(req).await,
                 Self::Acp(b) => b.complete(req).await,
+                Self::Gemini(b) => b.complete(req).await,
                 Self::VscodeLm(b) => b.complete(req).await,
                 Self::Pool(pool) => pool.complete(req).await,
+                Self::Hybrid(h) => h.complete(req).await,
             }
         })
     }
@@ -146,6 +164,7 @@ impl Backend for AnyBackend {
     fn model_aliases(&self) -> Option<&BTreeMap<String, ModelAliasTarget>> {
         match self {
             Self::Pool(pool) => pool.model_aliases(),
+            Self::Hybrid(h) => h.model_aliases(),
             _ => None,
         }
     }
@@ -153,6 +172,7 @@ impl Backend for AnyBackend {
     fn pool_snapshot(&self) -> Option<PoolSnapshot> {
         match self {
             Self::Pool(pool) => Some(pool.snapshot()),
+            Self::Hybrid(h) => h.pool_snapshot(),
             _ => None,
         }
     }
@@ -189,6 +209,13 @@ pub fn render_prompt_with_system(req: &CanonicalRequest, include_system: bool) -
         let mut parts = Vec::new();
         if !msg.content.is_empty() {
             parts.push(msg.content.clone());
+        }
+        for img in &msg.images {
+            parts.push(format!(
+                "[Image attachment media_type={} base64_bytes={}]",
+                img.media_type,
+                img.data_base64.len()
+            ));
         }
         for tc in &msg.tool_calls {
             let args = serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".to_owned());
@@ -341,6 +368,7 @@ mod tests {
             tool_calls: vec![],
             tool_result: None,
             reasoning_signatures: vec![],
+            images: vec![],
         }];
         if has_tool_result {
             messages.push(CanonicalMessage {
@@ -353,6 +381,7 @@ mod tests {
                     is_error: false,
                 }),
                 reasoning_signatures: vec![],
+                images: vec![],
             });
         }
         CanonicalRequest {

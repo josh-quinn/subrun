@@ -134,7 +134,7 @@ fn parse_openai_request_merges_system_and_text_parts() {
         "max_tokens": 128,
         "messages": [
             {"role": "system", "content": "Be brief."},
-            {"role": "user", "content": [{"type": "text", "text": "Hello"}, {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}, {"type": "text", "text": "world"}]},
+            {"role": "user", "content": [{"type": "text", "text": "Hello"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}, {"type": "text", "text": "world"}]},
             {"role": "assistant", "content": "Hi"}
         ]
     }"#;
@@ -147,6 +147,7 @@ fn parse_openai_request_merges_system_and_text_parts() {
     assert_eq!(req.messages.len(), 2);
     assert_eq!(req.messages[0].role, CanonicalRole::User);
     assert_eq!(req.messages[0].content, "Hello\nworld");
+    assert_eq!(req.messages[0].images.len(), 1);
     assert_eq!(req.messages[1].role, CanonicalRole::Assistant);
 }
 

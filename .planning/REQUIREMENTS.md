@@ -21,8 +21,8 @@
 
 ### Multimodal/Vision, New Backends & Hybrid Local Pre-Routing (Phase 7)
 
-- [ ] **WIRE-04**: Multimodal/vision input forwarding normalizes bounded `image_url` base64 data URIs and image content blocks into `CanonicalRequest` and forwards them to ACP (`image` content blocks) and CLI adapters, alongside new `codex-acp` and `gemini` CLI subscription backend adapters.
-- [ ] **HYBR-01**: Hybrid local-model pre-routing routes configurable short/trivial turns (length/tool/model heuristics) to a loopback-only Ollama or LM Studio OpenAI-compatible endpoint (`127.0.0.1`), automatically falling back to the paid subscription pool on unavailability, unsupported tools, or complex turns.
+- [x] **WIRE-04**: Multimodal/vision input forwarding normalizes bounded `image_url` base64 data URIs and image content blocks into `CanonicalRequest` and forwards them to ACP (`image` content blocks) and CLI adapters, alongside new `codex-acp` and `gemini` CLI subscription backend adapters.
+- [x] **HYBR-01**: Hybrid local-model pre-routing routes configurable short/trivial turns (length/tool/model heuristics) to a loopback-only Ollama or LM Studio OpenAI-compatible endpoint (`127.0.0.1`), automatically falling back to the paid subscription pool on unavailability, unsupported tools, or complex turns.
 
 ### Advanced Interception (Phase 8)
 
@@ -56,8 +56,8 @@
 | WIRE-01 | Phase 6 | Complete |
 | WIRE-02 | Phase 6 | Complete |
 | WIRE-03 | Phase 6 | Complete |
-| WIRE-04 | Phase 7 | Pending |
-| HYBR-01 | Phase 7 | Pending |
+| WIRE-04 | Phase 7 | Complete |
+| HYBR-01 | Phase 7 | Complete |
 | INTC-02 | Phase 8 | Pending |
 | INTC-01 | Phase 8 | Pending |
 

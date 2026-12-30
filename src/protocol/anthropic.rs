@@ -2,9 +2,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::domain::{
-    BlockKind, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat,
-    StopReason, StreamPhase, StreamTransitionError, ToolCall, ToolChoice, ToolDefinition,
-    ToolResult, Usage,
+    BlockKind, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
+    MAX_IMAGES_PER_REQUEST, OutputFormat, StopReason, StreamPhase, StreamTransitionError, ToolCall,
+    ToolChoice, ToolDefinition, ToolResult, Usage, validate_image_attachment,
 };
 use crate::protocol::ProtocolError;
 use crate::protocol::sse::{SseEncoder, format_sse_event};
@@ -50,9 +50,10 @@ pub fn parse_messages_request(body: &[u8]) -> Result<CanonicalRequest, ProtocolE
     let output_format = parse_anthropic_output_config(raw.output_config.as_ref())?;
     let mut messages = Vec::new();
 
+    let mut total_images = 0usize;
     for msg in raw.messages {
         match msg.role.as_str() {
-            "user" => parse_user_message(&msg.content, &mut messages)?,
+            "user" => parse_user_message(&msg.content, &mut messages, &mut total_images)?,
             "assistant" => messages.push(parse_assistant_message(&msg.content)?),
             other => {
                 return Err(ProtocolError::InvalidRequest(format!(
@@ -234,7 +235,11 @@ fn parse_anthropic_output_config(raw: Option<&Value>) -> Result<OutputFormat, Pr
     }
 }
 
-fn parse_user_message(value: &Value, out: &mut Vec<CanonicalMessage>) -> Result<(), ProtocolError> {
+fn parse_user_message(
+    value: &Value,
+    out: &mut Vec<CanonicalMessage>,
+    total_images: &mut usize,
+) -> Result<(), ProtocolError> {
     match value {
         Value::Null => {
             out.push(CanonicalMessage::text(CanonicalRole::User, String::new()));
@@ -246,6 +251,7 @@ fn parse_user_message(value: &Value, out: &mut Vec<CanonicalMessage>) -> Result<
         }
         Value::Array(blocks) => {
             let mut text_parts: Vec<String> = Vec::new();
+            let mut images: Vec<ImageAttachment> = Vec::new();
             let mut emitted_any = false;
             for block in blocks {
                 match block.get("type").and_then(Value::as_str) {
@@ -254,12 +260,55 @@ fn parse_user_message(value: &Value, out: &mut Vec<CanonicalMessage>) -> Result<
                             text_parts.push(text.to_owned());
                         }
                     }
+                    Some("image") => {
+                        let source =
+                            block
+                                .get("source")
+                                .and_then(Value::as_object)
+                                .ok_or_else(|| {
+                                    ProtocolError::InvalidRequest(
+                                        "Anthropic image block missing source object".to_owned(),
+                                    )
+                                })?;
+                        let src_type = source.get("type").and_then(Value::as_str).unwrap_or("");
+                        if src_type != "base64" {
+                            return Err(ProtocolError::InvalidRequest(format!(
+                                "Anthropic image source type '{src_type}' is not allowed; only inline base64 images are accepted"
+                            )));
+                        }
+                        let media_type = source
+                            .get("media_type")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                ProtocolError::InvalidRequest(
+                                    "Anthropic image source missing media_type".to_owned(),
+                                )
+                            })?;
+                        let data = source.get("data").and_then(Value::as_str).ok_or_else(|| {
+                            ProtocolError::InvalidRequest(
+                                "Anthropic image source missing base64 data".to_owned(),
+                            )
+                        })?;
+                        let img = validate_image_attachment(media_type, data)
+                            .map_err(ProtocolError::InvalidRequest)?;
+                        *total_images += 1;
+                        if *total_images > MAX_IMAGES_PER_REQUEST {
+                            return Err(ProtocolError::InvalidRequest(format!(
+                                "request exceeds maximum of {MAX_IMAGES_PER_REQUEST} images"
+                            )));
+                        }
+                        images.push(img);
+                    }
                     Some("tool_result") => {
-                        if !text_parts.is_empty() {
-                            out.push(CanonicalMessage::text(
-                                CanonicalRole::User,
-                                text_parts.join("\n"),
-                            ));
+                        if !text_parts.is_empty() || !images.is_empty() {
+                            out.push(CanonicalMessage {
+                                role: CanonicalRole::User,
+                                content: text_parts.join("\n"),
+                                tool_calls: Vec::new(),
+                                tool_result: None,
+                                reasoning_signatures: Vec::new(),
+                                images: std::mem::take(&mut images),
+                            });
                             text_parts.clear();
                         }
                         let tool_call_id = block
@@ -290,17 +339,22 @@ fn parse_user_message(value: &Value, out: &mut Vec<CanonicalMessage>) -> Result<
                                 is_error,
                             }),
                             reasoning_signatures: Vec::new(),
+                            images: Vec::new(),
                         });
                         emitted_any = true;
                     }
                     _ => {}
                 }
             }
-            if !text_parts.is_empty() || !emitted_any {
-                out.push(CanonicalMessage::text(
-                    CanonicalRole::User,
-                    text_parts.join("\n"),
-                ));
+            if !text_parts.is_empty() || !images.is_empty() || !emitted_any {
+                out.push(CanonicalMessage {
+                    role: CanonicalRole::User,
+                    content: text_parts.join("\n"),
+                    tool_calls: Vec::new(),
+                    tool_result: None,
+                    reasoning_signatures: Vec::new(),
+                    images,
+                });
             }
             Ok(())
         }
@@ -394,6 +448,7 @@ fn parse_assistant_message(value: &Value) -> Result<CanonicalMessage, ProtocolEr
                 tool_calls,
                 tool_result: None,
                 reasoning_signatures,
+                images: Vec::new(),
             })
         }
         other => Err(ProtocolError::InvalidRequest(format!(

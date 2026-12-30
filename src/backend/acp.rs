@@ -18,8 +18,8 @@ use crate::backend::{
 use crate::bridge::mcp::{DEFAULT_MCP_CAPTURE_GRACE, MCP_SERVER_NAME, McpBridge};
 use crate::bridge::xml::{XmlToolCallParser, build_json_output_prompt, build_xml_tool_prompt};
 use crate::domain::{
-    BackendError, BackendId, CanonicalEvent, CanonicalRequest, StopReason, ToolBridgeMode,
-    ToolDefinition, Usage,
+    BackendError, BackendId, CanonicalEvent, CanonicalMessage, CanonicalRequest, ImageAttachment,
+    StopReason, ToolBridgeMode, ToolDefinition, Usage,
 };
 use crate::session::{
     DEFAULT_SESSION_CACHE_CAPACITY, DEFAULT_SESSION_TTL, SessionCache, render_delta_prompt,
@@ -86,6 +86,19 @@ impl AcpConfig {
         }
     }
 
+    pub fn codex() -> Self {
+        Self {
+            backend: BackendId::CodexAcp,
+            program: "codex-acp".to_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+            isolate_copilot_home: false,
+            cwd: PathBuf::from("/tmp"),
+            tool_bridge: ToolBridgeMode::Auto,
+            capture_grace: DEFAULT_MCP_CAPTURE_GRACE,
+        }
+    }
+
     pub fn with_tool_bridge(mut self, tool_bridge: ToolBridgeMode) -> Self {
         self.tool_bridge = tool_bridge;
         self
@@ -95,6 +108,27 @@ impl AcpConfig {
         self.capture_grace = capture_grace;
         self
     }
+}
+
+/// Builds ACP `session/prompt` content blocks with text plus any validated inline images.
+pub fn build_acp_prompt_blocks(prompt: &str, images: &[ImageAttachment]) -> Vec<Value> {
+    let mut blocks = Vec::with_capacity(1 + images.len());
+    blocks.push(json!({
+        "type": "text",
+        "text": prompt,
+    }));
+    for img in images {
+        blocks.push(json!({
+            "type": "image",
+            "mimeType": img.media_type,
+            "data": img.data_base64,
+        }));
+    }
+    blocks
+}
+
+fn collect_message_images(messages: &[CanonicalMessage]) -> Vec<ImageAttachment> {
+    messages.iter().flat_map(|m| m.images.clone()).collect()
 }
 
 /// Builds `params` for ACP `session/new`, attaching `mcp_server` when MCP bridging is active.
@@ -577,6 +611,7 @@ impl AcpProcess {
         backend: BackendId,
         session_id: &str,
         prompt: &str,
+        images: &[ImageAttachment],
         mut bridge: PromptBridge<'_>,
         tx: &mpsc::Sender<Result<CanonicalEvent, BackendError>>,
         emitted_output: &mut bool,
@@ -589,10 +624,7 @@ impl AcpProcess {
             "method": "session/prompt",
             "params": {
                 "sessionId": session_id,
-                "prompt": [{
-                    "type": "text",
-                    "text": prompt
-                }]
+                "prompt": build_acp_prompt_blocks(prompt, images),
             }
         }))
         .await?;
@@ -922,6 +954,7 @@ async fn run_cached_acp_turn(
             "reusing warm ACP session"
         );
         let delta_prompt = render_delta_prompt(&cmd.req.messages[matched.delta_start..]);
+        let delta_images = collect_message_images(&cmd.req.messages[matched.delta_start..]);
         let mut assistant_text = String::new();
         let mut xml_parser = use_xml.then(XmlToolCallParser::new);
         let bridge = match xml_parser.as_mut() {
@@ -935,6 +968,7 @@ async fn run_cached_acp_turn(
                 config.backend,
                 &matched.value,
                 &delta_prompt,
+                &delta_images,
                 bridge,
                 &cmd.tx,
                 emitted_output,
@@ -976,6 +1010,7 @@ async fn run_cached_acp_turn(
     }
 
     let session_id = ensure_session(config, process, session_cache, None, true).await?;
+    let all_images = collect_message_images(&cmd.req.messages);
     let mut assistant_text = String::new();
     let mut xml_parser = use_xml.then(XmlToolCallParser::new);
     let bridge = match xml_parser.as_mut() {
@@ -989,6 +1024,7 @@ async fn run_cached_acp_turn(
             config.backend,
             &session_id,
             full_prompt,
+            &all_images,
             bridge,
             &cmd.tx,
             emitted_output,
@@ -1037,6 +1073,7 @@ async fn run_mcp_turn(
     )
     .await?;
 
+    let all_images = collect_message_images(&cmd.req.messages);
     let run_res = process
         .as_mut()
         .expect("process alive")
@@ -1044,6 +1081,7 @@ async fn run_mcp_turn(
             config.backend,
             &session_id,
             &prompt,
+            &all_images,
             PromptBridge::Mcp(&bridge),
             &cmd.tx,
             emitted_output,
