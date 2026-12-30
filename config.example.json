@@ -1,5 +1,5 @@
 {
-  "pool": ["claude", "copilot", "agy", "vscode-lm"],
+  "pool": ["claude", "copilot", "agy", "codex-acp", "gemini", "vscode-lm"],
   "sticky_ttl_secs": 3600,
   "default_cooldown_secs": 60,
   "quotas": {
@@ -29,13 +29,23 @@
       "backend": "claude",
       "model": "claude-sonnet-4-5"
     },
-    "claude-*": {
-      "backend": "claude",
-      "model": "claude-sonnet-4-5"
+    "gemini-*": {
+      "backend": "gemini",
+      "model": "gemini-2.5-pro"
     }
   },
   "vscode_lm": {
     "url": "http://127.0.0.1:4000/v1/chat/completions",
     "token": "replace-with-local-bridge-token"
+  },
+  "local_preroute": {
+    "enabled": false,
+    "url": "http://127.0.0.1:11434/v1/chat/completions",
+    "model": "qwen2.5-coder:7b",
+    "max_prompt_chars": 600,
+    "max_messages": 4,
+    "allow_tools": false,
+    "allow_structured": false,
+    "timeout_secs": 10
   }
 }

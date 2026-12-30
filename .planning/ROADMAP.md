@@ -86,7 +86,7 @@
 | 9. Feature Audit & Deep Research | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 10. Full Security & Deployment Audit | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 11. Google Stitch Control-Plane UX & UI Redesign | v2.0 | 1/1 | Complete | 2026-12-30 |
-| 12. Human-Grade Documentation Overhaul | v2.0 | 0/0 | Not started | - |
+| 12. Human-Grade Documentation Overhaul | v2.0 | 1/1 | Complete | 2026-12-30 |
 
 ### Phase 9: Feature Audit & Deep Research
 
@@ -143,7 +143,7 @@ Plans:
   1. Diátaxis docs cover every user journey end-to-end with zero assumed knowledge: plain-English architecture ("how it works"), zero-to-working Getting Started tutorial, task-oriented How-To runbooks (macOS, Electron, Docker/Kali/rootless, Qubes/VMs, Control Plane UI, macOS Tier 5), and exhaustive Configuration/CLI reference.
   2. Editorial pass (`technical-writing` + `unslop`) eliminates AI filler, marketing fluff, and unexplained jargon across `README.md`, `docs/*.md`, `deploy/*/*.md`, and `extensions/subrun-lm-bridge/README.md`.
   3. `gsd-doc-verifier` confirms 100% of commands, flags, defaults, JSON keys, env vars, and links match live source code, recorded in `12-VERIFICATION.md`.
-**Plans:** 0 plans
+**Plans:** 1 plan
 
 Plans:
-- [ ] TBD (run `/gsd-plan-phase 12`)
+- [x] 12-VERIFICATION.md — Full Diátaxis docs overhaul (`GETTING-STARTED.md`, `HOW-IT-WORKS.md`, `RUNBOOK.md`, `CONFIGURATION.md`, `README.md`, `config.example.json`, `deploy/*`, `extensions/subrun-lm-bridge/README.md`), `unslop` pass, link/fact verification, and CodeQL `#17`/`#18` fix

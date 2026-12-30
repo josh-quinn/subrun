@@ -14,7 +14,7 @@ function isLoopbackHost(host) {
   return host === LOOPBACK_HOST;
 }
 
-function isValidLoopbackAuthority(raw) {
+function isLoopbackHostAndPort(raw) {
   if (typeof raw !== "string") {
     return false;
   }
@@ -57,26 +57,31 @@ function isValidLoopbackAuthority(raw) {
   return lower === "127.0.0.1" || lower === "localhost" || lower === "::1";
 }
 
-function isCrossSiteRequest(req) {
-  const fetchSite = req.headers["sec-fetch-site"];
-  if (typeof fetchSite === "string" && fetchSite.trim().toLowerCase() === "cross-site") {
+function isOriginPermitted(rawOrigin) {
+  if (rawOrigin === undefined) {
     return true;
   }
-  const origin = req.headers.origin;
-  if (typeof origin === "string" && origin.trim().length > 0) {
-    try {
-      const parsed = new URL(origin.trim());
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return true;
-      }
-      if (!isValidLoopbackAuthority(parsed.host)) {
-        return true;
-      }
-    } catch {
-      return true;
-    }
+  if (typeof rawOrigin !== "string") {
+    return false;
   }
-  return false;
+  const trimmed = rawOrigin.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  return isLoopbackHostAndPort(parsed.host);
+}
+
+function isCrossSiteFetchHeader(fetchSite) {
+  return typeof fetchSite === "string" && fetchSite.trim().toLowerCase() === "cross-site";
 }
 
 function safeJsonParse(raw) {
@@ -577,12 +582,21 @@ function createBridgeServer(config = {}) {
 
   const server = http.createServer(async (req, res) => {
     try {
-      if (!isValidLoopbackAuthority(req.headers.host)) {
+      if (!isLoopbackHostAndPort(req.headers.host)) {
         sendError(res, 403, "Non-loopback Host header rejected", "forbidden_error");
         return;
       }
-      if (isCrossSiteRequest(req)) {
+      if (
+        isCrossSiteFetchHeader(req.headers["sec-fetch-site"]) ||
+        !isOriginPermitted(req.headers.origin)
+      ) {
         sendError(res, 403, "Cross-site request rejected", "forbidden_error");
+        return;
+      }
+      if (!verifyBearerToken(req.headers.authorization, token)) {
+        sendError(res, 401, "Unauthorized", "authentication_error", {
+          "WWW-Authenticate": "Bearer",
+        });
         return;
       }
 
@@ -595,14 +609,6 @@ function createBridgeServer(config = {}) {
       }
 
       const pathname = url.pathname;
-      if (pathname.startsWith("/v1/")) {
-        if (!verifyBearerToken(req.headers.authorization, token)) {
-          sendError(res, 401, "Unauthorized", "authentication_error", {
-            "WWW-Authenticate": "Bearer",
-          });
-          return;
-        }
-      }
 
       if (req.method === "GET" && pathname === "/v1/models") {
         try {
