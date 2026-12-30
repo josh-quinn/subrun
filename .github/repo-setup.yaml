@@ -15,3 +15,8 @@ setup:
   decisions: docs/adr/
   skipped:
     - OSPS-QA-07.01: solo maintainer, no second reviewer
+badges:
+  openssf:
+    project_id: 19039
+    level: passing
+    date: 2026-12-30
