@@ -1,16 +1,18 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, copy_bidirectional,
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+    copy_bidirectional,
 };
 use tokio::net::{TcpListener, TcpStream, lookup_host};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 
@@ -32,6 +34,8 @@ pub struct MitmConfig {
 
 const MAX_CONNECT_HEAD_BYTES: usize = 16 * 1024;
 const DEFAULT_HTTPS_PORT: u16 = 443;
+const MAX_MITM_CONNECTIONS: usize = 256;
+const MITM_STAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Parsed HTTP `CONNECT` authority (`host`, `port`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +71,7 @@ fn parse_authority(authority: &str) -> Option<ConnectTarget> {
             DEFAULT_HTTPS_PORT
         } else {
             let port_str = after.strip_prefix(':')?;
-            port_str.parse::<u16>().ok()?
+            port_str.parse::<u16>().ok().filter(|&p| p > 0)?
         };
         return Some(ConnectTarget {
             host: host.to_owned(),
@@ -78,7 +82,7 @@ fn parse_authority(authority: &str) -> Option<ConnectTarget> {
     match authority.rsplit_once(':') {
         Some((host, port_str)) if !host.is_empty() => Some(ConnectTarget {
             host: host.to_owned(),
-            port: port_str.parse::<u16>().ok()?,
+            port: port_str.parse::<u16>().ok().filter(|&p| p > 0)?,
         }),
         Some(_) => None,
         None if !authority.is_empty() => Some(ConnectTarget {
@@ -138,6 +142,7 @@ pub async fn serve_mitm_with_config(
     config: MitmConfig,
 ) -> io::Result<()> {
     let local_addr = listener.local_addr().ok();
+    let sem = Arc::new(Semaphore::new(MAX_MITM_CONNECTIONS));
     loop {
         tokio::select! {
             changed = shutdown.changed() => {
@@ -146,12 +151,25 @@ pub async fn serve_mitm_with_config(
                 }
             }
             accepted = listener.accept() => {
-                let (stream, peer) = accepted?;
+                let (stream, peer) = match accepted {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        warn!(error = %err, "MITM listener accept error; backing off briefly");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
+                let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                    warn!(peer = %peer, "MITM connection limit reached; dropping connection");
+                    drop(stream);
+                    continue;
+                };
                 let ca = Arc::clone(&ca);
                 let router = router.clone();
                 let diagnostics = Arc::clone(&diagnostics);
                 let config = config.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     if let Err(err) = handle_mitm_stream(
                         stream,
                         local_addr,
@@ -184,9 +202,21 @@ where
     let server_config = ca
         .server_config_for(target_host)
         .map_err(|e| io::Error::other(e.to_string()))?;
-    let tls_stream = match TlsAcceptor::from(server_config).accept(stream).await {
-        Ok(tls_stream) => tls_stream,
-        Err(err) => {
+    let tls_stream = match tokio::time::timeout(
+        MITM_STAGE_TIMEOUT,
+        TlsAcceptor::from(server_config).accept(stream),
+    )
+    .await
+    {
+        Ok(Ok(tls_stream)) => tls_stream,
+        Ok(Err(err)) => {
+            if let Some(diag) = &diagnostics {
+                diag.record_failure(target_host, &err);
+            }
+            return Err(err);
+        }
+        Err(_) => {
+            let err = io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out");
             if let Some(diag) = &diagnostics {
                 diag.record_failure(target_host, &err);
             }
@@ -194,7 +224,12 @@ where
         }
     };
     let service = TowerToHyperService::new(router);
-    if let Err(err) = AutoBuilder::new(TokioExecutor::new())
+    let mut builder = AutoBuilder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(15));
+    if let Err(err) = builder
         .serve_connection(TokioIo::new(tls_stream), service)
         .await
     {
@@ -209,7 +244,12 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let service = TowerToHyperService::new(router);
-    AutoBuilder::new(TokioExecutor::new())
+    let mut builder = AutoBuilder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(15));
+    builder
         .serve_connection(TokioIo::new(stream), service)
         .await
         .map_err(|err| io::Error::other(err.to_string()))
@@ -228,7 +268,13 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut reader = BufReader::new(stream);
-    let Some(request_line) = read_connect_head(&mut reader).await? else {
+    let Some(request_line) =
+        tokio::time::timeout(MITM_STAGE_TIMEOUT, read_connect_head(&mut reader))
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "CONNECT head read timed out")
+            })??
+    else {
         return Ok(());
     };
 
@@ -281,13 +327,27 @@ where
     };
 
     debug!(host = %target.host, addr = %target_addr, "tunneling non-AI host untouched");
-    let mut upstream = match TcpStream::connect(target_addr).await {
-        Ok(upstream) => upstream,
-        Err(err) => {
+    let mut upstream = match tokio::time::timeout(
+        MITM_STAGE_TIMEOUT,
+        TcpStream::connect(target_addr),
+    )
+    .await
+    {
+        Ok(Ok(upstream)) => upstream,
+        Ok(Err(err)) => {
             warn!(host = %target.host, addr = %target_addr, error = %err, "tunnel upstream connect failed");
             reader
                 .get_mut()
                 .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+            reader.get_mut().flush().await?;
+            return Ok(());
+        }
+        Err(_) => {
+            warn!(host = %target.host, addr = %target_addr, "tunnel upstream connect timed out");
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\n\r\n")
                 .await?;
             reader.get_mut().flush().await?;
             return Ok(());
@@ -310,10 +370,20 @@ async fn resolve_connect_target(
     local_addr: Option<SocketAddr>,
     config: &MitmConfig,
 ) -> io::Result<SocketAddr> {
+    if !config.allow_private_passthrough && !matches!(port, 443 | 8443) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "CONNECT destination port blocked (allowed: 443, 8443)",
+        ));
+    }
+
     let candidates: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
-        lookup_host((host, port)).await?.collect()
+        tokio::time::timeout(MITM_STAGE_TIMEOUT, lookup_host((host, port)))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "CONNECT DNS lookup timed out"))??
+            .collect()
     };
 
     if candidates.is_empty() {
@@ -344,12 +414,15 @@ async fn read_connect_head<S: AsyncRead + Unpin>(
 ) -> io::Result<Option<String>> {
     let mut total = 0usize;
     let mut request_line = String::new();
-    let n = reader.read_line(&mut request_line).await?;
+    let n = {
+        let mut limited = reader.take((MAX_CONNECT_HEAD_BYTES + 1) as u64);
+        limited.read_line(&mut request_line).await?
+    };
     if n == 0 {
         return Ok(None);
     }
     total += n;
-    if total > MAX_CONNECT_HEAD_BYTES {
+    if total > MAX_CONNECT_HEAD_BYTES || !request_line.ends_with('\n') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "CONNECT request line exceeds limit",
@@ -359,12 +432,16 @@ async fn read_connect_head<S: AsyncRead + Unpin>(
     let mut header_line = String::new();
     loop {
         header_line.clear();
-        let read = reader.read_line(&mut header_line).await?;
+        let remaining = (MAX_CONNECT_HEAD_BYTES + 1).saturating_sub(total);
+        let read = {
+            let mut limited = reader.take(remaining as u64);
+            limited.read_line(&mut header_line).await?
+        };
         if read == 0 {
             return Ok(None);
         }
         total += read;
-        if total > MAX_CONNECT_HEAD_BYTES {
+        if total > MAX_CONNECT_HEAD_BYTES || !header_line.ends_with('\n') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "CONNECT headers exceed limit",

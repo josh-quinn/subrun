@@ -384,7 +384,7 @@ async fn main() -> ExitCode {
                                 PfIpv6Mode::Ignore => "ignore",
                             };
                             eprintln!(
-                                "# Review the rules above and apply with: sudo ./deploy/macos/subrun-pf-redirect.sh --anchor {anchor} --port {port} --exclude-uid {exclude_uid} --ipv6-mode {mode_flag}"
+                                "# Review the rules above and apply with: sudo ./deploy/macos/subrun-pf-redirect.sh --anchor {anchor} --port {port} --exclude-uid <SUBRUN_UID> --ipv6-mode {mode_flag}"
                             );
                         }
                         0

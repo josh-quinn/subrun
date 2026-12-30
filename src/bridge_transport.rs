@@ -32,6 +32,9 @@ pub const DEFAULT_UNIX_MODE: u32 = 0o600;
 /// Default maximum concurrent connections/children allowed by `subrun bridge-listen`.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
 
+/// Maximum concurrent connections accepted on a `--unix-bind` proxy listener.
+pub const MAX_UNIX_CONNECTIONS: usize = 256;
+
 /// Proxy handler exposed on a `--unix-bind` Unix domain socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum UnixTarget {
@@ -56,6 +59,8 @@ pub enum BridgeTransportError {
     EmptyUnixPath,
     #[error("refusing to remove non-socket path `{}`", path.display())]
     RefusedNonSocket { path: PathBuf },
+    #[error("refusing to bind unix socket inside symlinked parent directory `{}`", path.display())]
+    RefusedSymlinkParent { path: PathBuf },
     #[error("connect endpoint must not be empty")]
     EmptyConnectEndpoint,
     #[error("max-connections must be >= 1, got {0}")]
@@ -217,6 +222,16 @@ pub fn bind_unix_listener_checked(
     }
     let mode = validate_unix_mode(mode, &format!("0o{mode:o}"))?;
 
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(parent_meta) = std::fs::symlink_metadata(parent)
+        && parent_meta.file_type().is_symlink()
+    {
+        return Err(BridgeTransportError::RefusedSymlinkParent {
+            path: parent.to_path_buf(),
+        });
+    }
+
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_socket() {
@@ -256,6 +271,7 @@ pub async fn serve_unix_listener(
     diagnostics: Option<Arc<TlsDiagnostics>>,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
+    let semaphore = Arc::new(Semaphore::new(MAX_UNIX_CONNECTIONS));
     loop {
         if *shutdown.borrow() {
             return Ok(());
@@ -267,11 +283,24 @@ pub async fn serve_unix_listener(
                 }
             }
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+                let (stream, _) = match accepted {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        warn!(target = ?target, error = %err, "unix listener accept error; backing off");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
+                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                    warn!(target = ?target, max = MAX_UNIX_CONNECTIONS, "unix listener concurrency cap reached; dropping connection");
+                    drop(stream);
+                    continue;
+                };
                 let ca = Arc::clone(&ca);
                 let router = router.clone();
                 let diagnostics = diagnostics.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let res = match target {
                         UnixTarget::Mitm => {
                             handle_mitm_stream(
@@ -605,13 +634,14 @@ async fn handle_bridge_connection(
             }
         }
         BridgeTarget::Exec(argv) => {
-            let mut child = Command::new(&argv[0])
-                .args(&argv[1..])
+            let mut cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
-                .kill_on_drop(true)
-                .spawn()?;
+                .kill_on_drop(true);
+            scrub_sensitive_bridge_env(&mut cmd);
+            let mut child = cmd.spawn()?;
             let child_stdin = child
                 .stdin
                 .take()
@@ -632,6 +662,27 @@ async fn handle_bridge_connection(
                 Some(Ok(_)) | None => Ok(()),
                 Some(Err(err)) => Err(err),
             }
+        }
+    }
+}
+
+fn scrub_sensitive_bridge_env(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let upper = key.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("SUBRUN_")
+            || upper.starts_with("AWS_")
+            || upper.starts_with("ANTHROPIC_")
+            || upper.starts_with("OPENAI_")
+            || upper.starts_with("GEMINI_")
+            || upper.starts_with("GOOGLE_")
+            || upper.starts_with("CLAUDE_")
+            || upper.starts_with("COPILOT_")
+            || upper.ends_with("_API_KEY")
+            || upper.ends_with("_TOKEN")
+            || upper.ends_with("_SECRET")
+            || matches!(upper.as_str(), "GH_TOKEN" | "GITHUB_TOKEN")
+        {
+            cmd.env_remove(&key);
         }
     }
 }

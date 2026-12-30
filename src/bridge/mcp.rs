@@ -153,11 +153,21 @@ impl McpBridge {
         let path = temp_dir.path().join("mcp-config.json");
         let payload = serde_json::to_vec(&self.claude_mcp_config_json())
             .map_err(|e| BackendError::Protocol(format!("failed serializing MCP config: {e}")))?;
-        std::fs::write(&path, payload)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?;
+            file.write_all(&payload)?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&path, payload)?;
         }
         self.temp_dir = Some(temp_dir);
         Ok(path)
@@ -188,6 +198,18 @@ async fn handle_mcp_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if headers.contains_key(header::ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(host_val) = headers.get(header::HOST) {
+        let Ok(host_str) = host_val.to_str() else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let host = host_str.rsplit_once(':').map_or(host_str, |(h, _)| h);
+        if !(host == "127.0.0.1" || host == "[::1]" || host.eq_ignore_ascii_case("localhost")) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
     let provided = headers
         .get(header::AUTHORIZATION)
         .map(|v| v.as_bytes())

@@ -7,6 +7,7 @@ use crate::hash::sha256_hex;
 
 pub const MAX_VAULT_ENTRIES: usize = 512;
 pub const MAX_SIGNATURE_BYTES: usize = 64 * 1024;
+pub const MAX_SIGNATURES_PER_RESPONSE: usize = 32;
 pub const DEFAULT_VAULT_TTL_SECS: u64 = 3_600;
 const HANDLE_PREFIX: &str = "sigv_";
 
@@ -39,6 +40,7 @@ struct VaultState {
 pub struct ReasoningVault {
     max_entries: usize,
     ttl: Duration,
+    salt: String,
     state: Mutex<VaultState>,
 }
 
@@ -53,9 +55,15 @@ impl Default for ReasoningVault {
 
 impl ReasoningVault {
     pub fn new(max_entries: usize, ttl: Duration) -> Self {
+        let salt = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
         Self {
             max_entries: max_entries.max(1),
             ttl,
+            salt,
             state: Mutex::new(VaultState::default()),
         }
     }
@@ -76,7 +84,7 @@ impl ReasoningVault {
             ReasoningSignatureKind::GeminiThoughtSignature => "gts",
             ReasoningSignatureKind::OpenAiEncryptedReasoning => "oer",
         };
-        let digest = sha256_hex(format!("{kind_tag}:{}", signature.data).as_bytes());
+        let digest = sha256_hex(format!("{}:{kind_tag}:{}", self.salt, signature.data).as_bytes());
         let handle = format!("{HANDLE_PREFIX}{}", &digest[..32]);
 
         let mut state = self
@@ -142,6 +150,7 @@ impl ReasoningVault {
         let now = Instant::now();
         let handles: Vec<String> = signatures
             .iter()
+            .take(MAX_SIGNATURES_PER_RESPONSE)
             .filter_map(|s| self.seal_at(s.clone(), now))
             .collect();
         if handles.is_empty() {

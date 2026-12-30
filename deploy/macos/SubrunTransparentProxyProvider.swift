@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import NetworkExtension
@@ -5,11 +6,13 @@ import NetworkExtension
 /// Native macOS Tier 5 transparent redirector System Extension (`INTC-01`).
 ///
 /// Intercepts ONLY outbound TCP/443 flows targeting `subrun`'s three allowlisted AI API hosts
-/// (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) and forwards
-/// raw TLS streams to `subrun serve --transparent-bind 127.0.0.1:8443`.
+/// (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) — or their
+/// resolved allowlisted public IPs — and forwards raw TLS streams to
+/// `subrun serve --transparent-bind 127.0.0.1:8443`.
 ///
-/// All other flows return `false` from `handleNewFlow(_:)`, letting macOS route them directly
-/// without proxy overhead or TLS inspection.
+/// All other flows (including loopback and flows originating from the excluded `subrun` UID)
+/// return `false` from `handleNewFlow(_:)`, letting macOS route them directly without proxy
+/// overhead or self-interception loops.
 ///
 /// Deployment prerequisites (see `deploy/macos/MACOS_TIER5.md`):
 /// - Apple Developer Program signing identity (`Developer ID Application`)
@@ -24,6 +27,8 @@ final class SubrunTransparentProxyProvider: NETransparentProxyProvider {
 
     private let transparentHost = NWEndpoint.Host("127.0.0.1")
     private var transparentPort = NWEndpoint.Port(integerLiteral: 8443)
+    private var excludedUid: uid_t?
+    private var allowlistedIps: Set<String> = []
     private let queue = DispatchQueue(label: "com.subrun.transparent-proxy", qos: .userInitiated)
 
     override func startProxy(
@@ -34,17 +39,50 @@ final class SubrunTransparentProxyProvider: NETransparentProxyProvider {
            let nwPort = NWEndpoint.Port(rawValue: portValue) {
             transparentPort = nwPort
         }
+        if let uidValue = options?["excludedUid"] as? UInt32 {
+            excludedUid = uid_t(uidValue)
+        } else if let uidNumber = options?["excludedUid"] as? NSNumber {
+            excludedUid = uid_t(uidNumber.uint32Value)
+        }
+        if let ips = options?["allowlistedIps"] as? [String] {
+            allowlistedIps = Set(ips.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        }
 
         let settings = NETransparentProxyNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        let port443Rule = NENetworkRule(
-            remoteNetwork: nil,
+        let ipv4Port443Rule = NENetworkRule(
+            remoteNetwork: NWHostEndpoint(hostname: "0.0.0.0", port: "443"),
             remotePrefix: 0,
             localNetwork: nil,
             localPrefix: 0,
             protocol: .TCP,
             direction: .outbound
         )
-        settings.includedNetworkRules = [port443Rule]
+        let ipv6Port443Rule = NENetworkRule(
+            remoteNetwork: NWHostEndpoint(hostname: "::", port: "443"),
+            remotePrefix: 0,
+            localNetwork: nil,
+            localPrefix: 0,
+            protocol: .TCP,
+            direction: .outbound
+        )
+        let loopbackV4Rule = NENetworkRule(
+            remoteNetwork: NWHostEndpoint(hostname: "127.0.0.0", port: "0"),
+            remotePrefix: 8,
+            localNetwork: nil,
+            localPrefix: 0,
+            protocol: .any,
+            direction: .outbound
+        )
+        let loopbackV6Rule = NENetworkRule(
+            remoteNetwork: NWHostEndpoint(hostname: "::1", port: "0"),
+            remotePrefix: 128,
+            localNetwork: nil,
+            localPrefix: 0,
+            protocol: .any,
+            direction: .outbound
+        )
+        settings.includedNetworkRules = [ipv4Port443Rule, ipv6Port443Rule]
+        settings.excludedNetworkRules = [loopbackV4Rule, loopbackV6Rule]
 
         setTunnelNetworkSettings(settings) { error in
             completionHandler(error)
@@ -58,10 +96,28 @@ final class SubrunTransparentProxyProvider: NETransparentProxyProvider {
         completionHandler()
     }
 
+    private func sourceEffectiveUid(of flow: NEAppProxyFlow) -> uid_t? {
+        guard let tokenData = flow.metaData.sourceAppAuditToken,
+              tokenData.count == MemoryLayout<audit_token_t>.size else {
+            return nil
+        }
+        return tokenData.withUnsafeBytes { rawBuffer in
+            let token = rawBuffer.load(as: audit_token_t.self)
+            return audit_token_to_euid(token)
+        }
+    }
+
     override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
         guard let tcpFlow = flow as? NEAppProxyTCPFlow,
               let endpoint = tcpFlow.remoteEndpoint as? NWHostEndpoint,
               endpoint.port == "443" else {
+            return false
+        }
+
+        if let excludedUid,
+           let sourceUid = sourceEffectiveUid(of: flow),
+           sourceUid == excludedUid {
+            // Decline flows from the subrun proxy UID to prevent self-interception loops.
             return false
         }
 
@@ -70,7 +126,8 @@ final class SubrunTransparentProxyProvider: NETransparentProxyProvider {
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
 
-        guard Self.allowlistedHosts.contains(normalizedHost) else {
+        guard Self.allowlistedHosts.contains(normalizedHost)
+                || allowlistedIps.contains(normalizedHost) else {
             // Non-AI host: decline interception so macOS delivers the flow untouched.
             return false
         }

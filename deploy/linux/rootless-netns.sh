@@ -145,7 +145,7 @@ fi
 export HTTPS_PROXY="http://10.0.2.2:${mitm_port}"
 export HTTP_PROXY="http://10.0.2.2:${mitm_port}"
 
-ns_inner_cmd="ip link set lo up && iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination 10.0.2.2:${transparent_port} && exec \"\$@\""
+ns_inner_cmd="set -eu; ip link set lo up && iptables -A OUTPUT -d 10.0.2.2 -p tcp --dport ${mitm_port} -j ACCEPT && iptables -A OUTPUT -d 10.0.2.2 -p tcp --dport ${transparent_port} -j ACCEPT && iptables -A OUTPUT -d 10.0.2.2 -j REJECT --reject-with icmp-port-unreachable && iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination 10.0.2.2:${transparent_port} && iptables -A OUTPUT -p udp --dport 443 -j DROP && exec \"\$@\""
 
 if [[ "$dry_run" == "true" ]]; then
   printf 'engine=%s transparent_port=%s mitm_port=%s\n' "$selected" "$transparent_port" "$mitm_port"
@@ -159,11 +159,13 @@ if [[ "$dry_run" == "true" ]]; then
 fi
 
 if [[ "$selected" == "slirp4netns" ]]; then
-  ready_fifo="$(mktemp -u)"
-  mkfifo "$ready_fifo"
+  tmp_dir="$(mktemp -d)"
+  chmod 0700 "$tmp_dir"
+  ready_fifo="${tmp_dir}/ready.fifo"
+  mkfifo -m 0600 "$ready_fifo"
   # shellcheck disable=SC2329
   cleanup() {
-    rm -f "$ready_fifo"
+    rm -rf "$tmp_dir"
     if [[ -n "${slirp_pid:-}" ]]; then
       kill "$slirp_pid" 2>/dev/null || true
     fi
@@ -171,18 +173,31 @@ if [[ "$selected" == "slirp4netns" ]]; then
   trap cleanup EXIT INT TERM
 
   # Launch child in unprivileged user+netns waiting for slirp4netns tap0 setup.
+  # Restricts host-loopback (10.0.2.2) strictly to subrun ports, redirects TCP/443,
+  # drops IPv4/IPv6 UDP/443 (QUIC), and drops capabilities before exec.
   # shellcheck disable=SC2016
   unshare -Urn sh -c '
-    read -r _ < "$1"
-    shift
+    set -eu
+    fifo="$1"
+    tport="$2"
+    mport="$3"
+    shift 3
+    read -r _ < "$fifo"
     ip link set lo up
-    iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination "10.0.2.2:$1"
+    iptables -A OUTPUT -d 10.0.2.2 -p tcp --dport "$mport" -j ACCEPT
+    iptables -A OUTPUT -d 10.0.2.2 -p tcp --dport "$tport" -j ACCEPT
+    iptables -A OUTPUT -d 10.0.2.2 -j REJECT --reject-with icmp-port-unreachable
+    iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination "10.0.2.2:${tport}"
+    iptables -A OUTPUT -p udp --dport 443 -j DROP
     if command -v ip6tables >/dev/null 2>&1; then
       ip6tables -A OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset 2>/dev/null || ip6tables -A OUTPUT -p tcp --dport 443 -j DROP 2>/dev/null || true
+      ip6tables -A OUTPUT -p udp --dport 443 -j DROP 2>/dev/null || true
     fi
-    shift
+    if command -v setpriv >/dev/null 2>&1; then
+      exec setpriv --bounding-set -all --no-new-privs --inh-caps -all --ambient-caps -all -- "$@"
+    fi
     exec "$@"
-  ' -- "$ready_fifo" "$transparent_port" "$@" &
+  ' -- "$ready_fifo" "$transparent_port" "$mitm_port" "$@" &
   child_pid=$!
 
   slirp4netns --configure --mtu=65520 --ready-fd=3 "$child_pid" tap0 3>"$ready_fifo" &

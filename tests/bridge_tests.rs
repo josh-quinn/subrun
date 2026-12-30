@@ -691,7 +691,7 @@ fn acp_configs_deny_builtin_tools_and_permission_parser_precedes_generic_id_resp
             .env
             .contains(&("COPILOT_AUTO_UPDATE".to_owned(), "false".to_owned()))
     );
-    assert_eq!(copilot.isolate_copilot_home, cfg!(target_os = "macos"));
+    assert!(copilot.isolate_copilot_home);
 
     let agy = AcpConfig::agy();
     assert!(agy.args.contains(&"acp".to_owned()));

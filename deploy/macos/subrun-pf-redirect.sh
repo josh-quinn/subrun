@@ -3,7 +3,7 @@ set -euo pipefail
 
 anchor="com.subrun.transparent"
 port="8443"
-exclude_uid="$(id -u)"
+exclude_uid="${SUDO_UID:-$(id -u)}"
 ipv6_mode="drop"
 dry_run=false
 flush=false
@@ -176,11 +176,13 @@ render_rules() {
 table <subrun_ai_hosts> const { ${v4_csv} }
 rdr pass on lo0 inet proto tcp from any to <subrun_ai_hosts> port 443 -> 127.0.0.1 port ${port}
 pass out route-to (lo0 127.0.0.1) inet proto tcp from any to <subrun_ai_hosts> port 443 user != ${exclude_uid} keep state
+block drop out quick inet proto udp from any to <subrun_ai_hosts> port 443 user != ${exclude_uid}
 EOF
   if [[ "$ipv6_mode" == "drop" && -n "$v6_csv" ]]; then
     cat <<EOF
 table <subrun_ai_hosts_v6> const { ${v6_csv} }
 block drop out quick inet6 proto tcp from any to <subrun_ai_hosts_v6> port 443 user != ${exclude_uid}
+block drop out quick inet6 proto udp from any to <subrun_ai_hosts_v6> port 443 user != ${exclude_uid}
 EOF
   fi
 }
@@ -199,6 +201,10 @@ fi
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "ERROR: root privileges required to load pf anchor (use sudo or pass --dry-run)" >&2
   exit 1
+fi
+
+if [[ -f /etc/pf.conf ]] && ! grep -Eq "(rdr-)?anchor[[:space:]]+\"${anchor}\"" /etc/pf.conf; then
+  echo "WARNING: /etc/pf.conf does not reference anchor \"${anchor}\"; add rdr-anchor \"${anchor}\" and anchor \"${anchor}\" and reload pf.conf" >&2
 fi
 
 printf '%s\n' "$rules" | /sbin/pfctl -a "$anchor" -f -

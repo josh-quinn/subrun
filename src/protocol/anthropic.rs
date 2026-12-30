@@ -7,13 +7,15 @@ use crate::domain::{
     BlockKind, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
     MAX_IMAGES_PER_REQUEST, OutputFormat, ReasoningSignature, ReasoningSignatureKind, StopReason,
     StreamPhase, StreamTransitionError, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
-    validate_image_attachment,
+    validate_image_attachment, validate_tool_name,
 };
 use crate::protocol::ProtocolError;
-use crate::protocol::reasoning_vault::ReasoningVault;
+use crate::protocol::reasoning_vault::{MAX_SIGNATURE_BYTES, ReasoningVault};
 use crate::protocol::sse::{SseEncoder, format_sse_event};
 
 const DEFAULT_MODEL: &str = "claude-sonnet-4-5";
+const MAX_MESSAGES_PER_REQUEST: usize = 512;
+const MAX_TOOLS_PER_REQUEST: usize = 256;
 
 #[derive(Debug, Deserialize)]
 struct RawAnthropicRequest {
@@ -54,6 +56,11 @@ pub fn parse_messages_request_with_vault(
         return Err(ProtocolError::InvalidRequest(
             "messages array must not be empty".to_owned(),
         ));
+    }
+    if raw.messages.len() > MAX_MESSAGES_PER_REQUEST {
+        return Err(ProtocolError::InvalidRequest(format!(
+            "messages array exceeds maximum of {MAX_MESSAGES_PER_REQUEST}"
+        )));
     }
 
     let system = extract_system_prompt(&raw.system)?;
@@ -98,6 +105,11 @@ fn parse_anthropic_tools(
     let Some(items) = raw_tools else {
         return Ok(Vec::new());
     };
+    if items.len() > MAX_TOOLS_PER_REQUEST {
+        return Err(ProtocolError::InvalidRequest(format!(
+            "tools array exceeds maximum of {MAX_TOOLS_PER_REQUEST}"
+        )));
+    }
     let mut tools = Vec::with_capacity(items.len());
     for item in items {
         let obj = item.as_object().ok_or_else(|| {
@@ -113,6 +125,7 @@ fn parse_anthropic_tools(
                 )
             })?
             .to_owned();
+        validate_tool_name(&name).map_err(ProtocolError::InvalidRequest)?;
         let description = match obj.get("description") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => Some(s.clone()),
@@ -173,10 +186,10 @@ fn parse_anthropic_tool_choice(
                 ));
             }
         },
-        Some(other) => {
-            return Err(ProtocolError::InvalidRequest(format!(
-                "unsupported Anthropic tool_choice value: {other}"
-            )));
+        Some(_) => {
+            return Err(ProtocolError::InvalidRequest(
+                "unsupported Anthropic tool_choice value".to_owned(),
+            ));
         }
     };
 
@@ -375,9 +388,9 @@ fn parse_user_message(
             }
             Ok(())
         }
-        other => Err(ProtocolError::InvalidRequest(format!(
-            "unsupported Anthropic content type: {other}"
-        ))),
+        _ => Err(ProtocolError::InvalidRequest(
+            "unsupported Anthropic content type".to_owned(),
+        )),
     }
 }
 
@@ -406,6 +419,11 @@ fn parse_assistant_message(
                         if let Some(sig) = block.get("signature").and_then(Value::as_str)
                             && !sig.is_empty()
                         {
+                            if sig.len() > MAX_SIGNATURE_BYTES {
+                                return Err(ProtocolError::InvalidRequest(format!(
+                                    "thinking signature exceeds {MAX_SIGNATURE_BYTES} byte limit"
+                                )));
+                            }
                             let unsealed = vault.and_then(|v| v.unseal(sig)).unwrap_or_else(|| {
                                 ReasoningSignature {
                                     kind: ReasoningSignatureKind::AnthropicSignatureDelta,
@@ -419,6 +437,11 @@ fn parse_assistant_message(
                         if let Some(data) = block.get("data").and_then(Value::as_str)
                             && !data.is_empty()
                         {
+                            if data.len() > MAX_SIGNATURE_BYTES {
+                                return Err(ProtocolError::InvalidRequest(format!(
+                                    "redacted_thinking data exceeds {MAX_SIGNATURE_BYTES} byte limit"
+                                )));
+                            }
                             let unsealed =
                                 vault.and_then(|v| v.unseal(data)).unwrap_or_else(|| {
                                     ReasoningSignature {
@@ -477,9 +500,9 @@ fn parse_assistant_message(
                 images: Vec::new(),
             })
         }
-        other => Err(ProtocolError::InvalidRequest(format!(
-            "unsupported Anthropic content type: {other}"
-        ))),
+        _ => Err(ProtocolError::InvalidRequest(
+            "unsupported Anthropic content type".to_owned(),
+        )),
     }
 }
 
@@ -509,9 +532,9 @@ fn extract_system_prompt(value: &Value) -> Result<Option<String>, ProtocolError>
                 Ok(Some(parts.join("\n\n")))
             }
         }
-        other => Err(ProtocolError::InvalidRequest(format!(
-            "unsupported Anthropic system prompt type: {other}"
-        ))),
+        _ => Err(ProtocolError::InvalidRequest(
+            "unsupported Anthropic system prompt type".to_owned(),
+        )),
     }
 }
 
@@ -530,9 +553,9 @@ fn extract_anthropic_text(value: &Value) -> Result<String, ProtocolError> {
             }
             Ok(parts.join("\n"))
         }
-        other => Err(ProtocolError::InvalidRequest(format!(
-            "unsupported Anthropic content type: {other}"
-        ))),
+        _ => Err(ProtocolError::InvalidRequest(
+            "unsupported Anthropic content type".to_owned(),
+        )),
     }
 }
 

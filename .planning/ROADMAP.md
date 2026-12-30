@@ -84,7 +84,7 @@
 | 7. Multimodal/Vision, New Backends & Hybrid Pre-Routing | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 8. Advanced Interception (Rootless Linux & macOS Tier 5) | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 9. Feature Audit & Deep Research | v2.0 | 1/1 | Complete | 2026-12-30 |
-| 10. Full Security & Deployment Audit | v2.0 | 0/0 | Not started | - |
+| 10. Full Security & Deployment Audit | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 11. Google Stitch Control-Plane UX & UI Redesign | v2.0 | 0/0 | Not started | - |
 | 12. Human-Grade Documentation Overhaul | v2.0 | 0/0 | Not started | - |
 
@@ -113,10 +113,10 @@ Plans:
   1. `10-SECURITY.md` documents a complete STRIDE & deployment attack-surface audit across macOS (`exec`, `pf`, `NE`), Docker/OrbStack/Kali (sidecar & `--rootless`), Qubes (`ProxyVM`, `qrexec`), Unix sockets, `--ui` control plane, multimodal/reasoning-vault/hybrid pre-routing, and `extensions/subrun-lm-bridge`.
   2. All Critical, High, and Medium findings are remediated in code with automated security regression tests, and open CodeQL alerts (`#10`, `#12`, `#13`) are resolved or documented with explicit evidence.
   3. `docs/SECURITY_ASSESSMENT.md` is updated with verified controls and residual risks, and `make check`, `0` `unsafe`, `gitleaks`, `shellcheck -S info`, and `osv-scanner` all pass.
-**Plans:** 0 plans
+**Plans:** 1 plan
 
 Plans:
-- [ ] TBD (run `/gsd-plan-phase 10`)
+- [x] 10-PLAN.md — Full ASVS L2/L3 STRIDE audit & remediations (`TM-01`–`TM-05`), `tests/phase10_security_tests.rs`, `10-SECURITY.md`, and `docs/SECURITY_ASSESSMENT.md` update
 
 ### Phase 11: Google Stitch Control-Plane UX & UI Redesign
 

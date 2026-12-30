@@ -584,3 +584,77 @@ test("forwards base64 image_url attachments via LanguageModelDataPart.image and 
     assert.equal(rlBody.error.type, "rate_limit_error");
   });
 });
+
+test("rejects non-loopback Host and cross-site Origin/Sec-Fetch-Site and strips __proto__ keys", async () => {
+  let capturedBody = null;
+  const lm = createFakeLm({
+    models: [{ id: "copilot-gpt-4o", vendor: "copilot", family: "gpt-4o" }],
+    onSendRequest: ({ messages, options }) => {
+      capturedBody = { messages, options };
+      return {
+        stream: (async function* () {
+          yield { value: "safe" };
+        })(),
+      };
+    },
+  });
+
+  await withBridge({ lm }, async (baseUrl) => {
+    const parsedUrl = new URL(baseUrl);
+    // Non-loopback Host header via raw http.request -> 403.
+    const rebindStatus = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: Number(parsedUrl.port),
+          path: "/v1/models",
+          method: "GET",
+          headers: {
+            Host: "attacker.example:4000",
+            Authorization: `Bearer ${TEST_TOKEN}`,
+          },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode));
+        }
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(rebindStatus, 403);
+
+    // Cross-site Origin -> 403.
+    const crossOrigin = await fetch(`${baseUrl}/v1/models`, {
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        Origin: "https://evil.example",
+      },
+    });
+    assert.equal(crossOrigin.status, 403);
+    assert.equal(crossOrigin.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(crossOrigin.headers.get("cache-control"), "no-store");
+
+    // Sec-Fetch-Site: cross-site -> 403.
+    const crossFetch = await fetch(`${baseUrl}/v1/models`, {
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "Sec-Fetch-Site": "cross-site",
+      },
+    });
+    assert.equal(crossFetch.status, 403);
+
+    // Prototype pollution keys are stripped from parsed JSON.
+    const protoResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: '{"model":"gpt-4o","__proto__":{"polluted":true},"messages":[{"role":"user","content":"hi"}]}',
+    });
+    assert.equal(protoResp.status, 200);
+    assert.equal(({}).polluted, undefined);
+    assert.ok(capturedBody);
+  });
+});

@@ -19,17 +19,25 @@
   "categories": [
     "Other"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Subrun LM Bridge exposes host language models on loopback and is disabled in untrusted workspaces."
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "Subrun LM Bridge",
       "properties": {
         "subrunLmBridge.host": {
           "type": "string",
+          "scope": "application",
           "default": "127.0.0.1",
           "description": "Loopback bind address. Must remain 127.0.0.1."
         },
         "subrunLmBridge.port": {
           "type": "integer",
+          "scope": "application",
           "default": 4000,
           "minimum": 0,
           "maximum": 65535,
@@ -37,11 +45,13 @@
         },
         "subrunLmBridge.token": {
           "type": "string",
+          "scope": "application",
           "default": "",
           "description": "Optional static bearer token. When empty, a random token is generated and persisted in VS Code SecretStorage."
         },
         "subrunLmBridge.autoStart": {
           "type": "boolean",
+          "scope": "application",
           "default": false,
           "description": "Start the loopback bridge automatically when VS Code activates the extension."
         }

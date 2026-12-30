@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,22 +9,45 @@ use crate::domain::{
     CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
     MAX_IMAGES_PER_REQUEST, OutputFormat, ReasoningSignature, ReasoningSignatureKind, StopReason,
     StreamTransitionError, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
-    parse_image_data_uri,
+    parse_image_data_uri, validate_tool_name,
 };
 use crate::protocol::ProtocolError;
-use crate::protocol::reasoning_vault::ReasoningVault;
+use crate::protocol::reasoning_vault::{MAX_SIGNATURE_BYTES, ReasoningVault};
 use crate::protocol::sse::{SseEncoder, format_sse_event};
 
 pub const MAX_STORED_RESPONSES: usize = 512;
+pub const MAX_MESSAGES_PER_STORED_RESPONSE: usize = 256;
+pub const MAX_BYTES_PER_STORED_RESPONSE: usize = 2 * 1024 * 1024;
+pub const MAX_TOTAL_RESPONSE_STORE_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_RESPONSE_TTL_SECS: u64 = 3_600;
+const MAX_TOOLS_PER_REQUEST: usize = 256;
+const MAX_TOOL_CALLS_PER_TURN: usize = 128;
 
 #[derive(Debug, Clone)]
 pub struct StoredResponseTurn {
     pub model: String,
     pub system: Option<String>,
     pub messages: Vec<CanonicalMessage>,
+    approx_bytes: usize,
     expires_at: Instant,
     last_used: Instant,
+}
+
+fn estimate_turn_bytes(model: &str, system: Option<&str>, messages: &[CanonicalMessage]) -> usize {
+    let mut bytes = model.len() + system.map_or(0, str::len);
+    for msg in messages {
+        bytes = bytes.saturating_add(msg.content.len());
+        for tc in &msg.tool_calls {
+            bytes = bytes.saturating_add(tc.id.len() + tc.name.len() + 64);
+        }
+        if let Some(tr) = &msg.tool_result {
+            bytes = bytes.saturating_add(tr.tool_call_id.len() + tr.content.len());
+        }
+        for sig in &msg.reasoning_signatures {
+            bytes = bytes.saturating_add(sig.data.len());
+        }
+    }
+    bytes
 }
 
 /// Bounded LRU+TTL in-memory store enabling OpenAI `/v1/responses` `previous_response_id` chains.
@@ -86,22 +109,41 @@ impl ResponseStateStore {
         response_id: String,
         model: String,
         system: Option<String>,
-        messages: Vec<CanonicalMessage>,
+        mut messages: Vec<CanonicalMessage>,
         now: Instant,
     ) {
+        // Strip raw base64 images from cached history and bound message count/bytes to prevent
+        // quadratic OOM amplification across `previous_response_id` chains.
+        for msg in &mut messages {
+            msg.images.clear();
+        }
+        if messages.len() > MAX_MESSAGES_PER_STORED_RESPONSE {
+            let drop_count = messages.len() - MAX_MESSAGES_PER_STORED_RESPONSE;
+            messages.drain(..drop_count);
+        }
+        let approx_bytes = estimate_turn_bytes(&model, system.as_deref(), &messages);
+        if approx_bytes > MAX_BYTES_PER_STORED_RESPONSE {
+            return;
+        }
+
         let mut map = self
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         map.retain(|_, v| v.expires_at > now);
-        if !map.contains_key(&response_id)
-            && map.len() >= self.max_entries
+        map.remove(&response_id);
+
+        let mut total_bytes: usize = map.values().map(|v| v.approx_bytes).sum();
+        while (map.len() >= self.max_entries
+            || total_bytes.saturating_add(approx_bytes) > MAX_TOTAL_RESPONSE_STORE_BYTES)
             && let Some(oldest) = map
                 .iter()
                 .min_by_key(|(_, v)| (v.last_used, v.expires_at))
                 .map(|(k, _)| k.clone())
         {
-            map.remove(&oldest);
+            if let Some(evicted) = map.remove(&oldest) {
+                total_bytes = total_bytes.saturating_sub(evicted.approx_bytes);
+            }
         }
         map.insert(
             response_id,
@@ -109,6 +151,7 @@ impl ResponseStateStore {
                 model,
                 system,
                 messages,
+                approx_bytes,
                 expires_at: now + self.ttl,
                 last_used: now,
             },
@@ -395,6 +438,11 @@ fn parse_input_item(
         }
         "reasoning" => {
             if let Some(enc) = obj.get("encrypted_content").and_then(Value::as_str) {
+                if enc.len() > MAX_SIGNATURE_BYTES {
+                    return Err(ProtocolError::InvalidRequest(format!(
+                        "reasoning encrypted_content exceeds {MAX_SIGNATURE_BYTES} byte limit"
+                    )));
+                }
                 let sig = vault.unseal(enc).unwrap_or(ReasoningSignature {
                     kind: ReasoningSignatureKind::OpenAiEncryptedReasoning,
                     data: enc.to_owned(),
@@ -475,6 +523,11 @@ fn parse_responses_tools(raw: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>,
     let Some(items) = raw else {
         return Ok(Vec::new());
     };
+    if items.len() > MAX_TOOLS_PER_REQUEST {
+        return Err(ProtocolError::InvalidRequest(format!(
+            "Responses tools exceeds maximum of {MAX_TOOLS_PER_REQUEST}"
+        )));
+    }
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let Some(obj) = item.as_object() else {
@@ -500,6 +553,7 @@ fn parse_responses_tools(raw: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>,
             .ok_or_else(|| {
                 ProtocolError::InvalidRequest("Responses function tool requires name".to_owned())
             })?;
+        validate_tool_name(name).map_err(ProtocolError::InvalidRequest)?;
         let description = fn_source
             .get("description")
             .and_then(Value::as_str)
@@ -692,7 +746,7 @@ pub struct OpenAiResponsesStreamEncoder {
     text_buf: String,
     message_output_index: Option<usize>,
     next_output_index: usize,
-    active_calls: Vec<(String, String, String, Option<usize>)>,
+    active_calls: BTreeMap<usize, (String, String, String, usize)>,
     sealed_signatures: Vec<String>,
     vault: Option<Arc<ReasoningVault>>,
     seq: u64,
@@ -709,7 +763,7 @@ impl OpenAiResponsesStreamEncoder {
             text_buf: String::new(),
             message_output_index: None,
             next_output_index: 0,
-            active_calls: Vec::new(),
+            active_calls: BTreeMap::new(),
             sealed_signatures: Vec::new(),
             vault: None,
             seq: 0,
@@ -864,13 +918,15 @@ impl SseEncoder for OpenAiResponsesStreamEncoder {
                 }
             }
             CanonicalEvent::ToolCallStart { index, id, name } => {
-                while self.active_calls.len() <= index {
-                    self.active_calls
-                        .push((String::new(), String::new(), String::new(), None));
+                if !self.active_calls.contains_key(&index)
+                    && self.active_calls.len() >= MAX_TOOL_CALLS_PER_TURN
+                {
+                    return Ok(Vec::new());
                 }
                 let out_idx = self.next_output_index;
                 self.next_output_index += 1;
-                self.active_calls[index] = (id.clone(), name.clone(), String::new(), Some(out_idx));
+                self.active_calls
+                    .insert(index, (id.clone(), name.clone(), String::new(), out_idx));
                 let seq_add = self.next_seq();
                 frames.push(format_sse_event(
                     "response.output_item.added",
@@ -893,10 +949,10 @@ impl SseEncoder for OpenAiResponsesStreamEncoder {
                 index,
                 arguments_json,
             } => {
-                if let Some((call_id, _, buf, out_idx)) = self.active_calls.get_mut(index) {
+                if let Some((call_id, _, buf, out_idx)) = self.active_calls.get_mut(&index) {
                     buf.push_str(&arguments_json);
                     let call_id = call_id.clone();
-                    let out_idx = out_idx.unwrap_or(index);
+                    let out_idx = *out_idx;
                     let seq_delta = self.next_seq();
                     frames.push(format_sse_event(
                         "response.function_call_arguments.delta",
@@ -911,9 +967,8 @@ impl SseEncoder for OpenAiResponsesStreamEncoder {
                 }
             }
             CanonicalEvent::ToolCallEnd { index } => {
-                if let Some((call_id, name, args, out_idx)) = self.active_calls.get(index).cloned()
+                if let Some((call_id, name, args, out_idx)) = self.active_calls.get(&index).cloned()
                 {
-                    let out_idx = out_idx.unwrap_or(index);
                     let seq_args = self.next_seq();
                     frames.push(format_sse_event(
                         "response.function_call_arguments.done",
@@ -1036,7 +1091,7 @@ impl OpenAiResponsesStreamEncoder {
         }
         let tool_calls: Vec<ToolCall> = self
             .active_calls
-            .iter()
+            .values()
             .filter(|(id, name, _, _)| !id.is_empty() && !name.is_empty())
             .map(|(id, name, args, _)| ToolCall {
                 id: id.clone(),

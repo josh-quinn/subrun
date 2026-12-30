@@ -8,9 +8,11 @@ use std::time::Duration;
 use axum::Router;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream, lookup_host};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio::time::Instant;
-use tracing::debug;
+use tracing::{debug, warn};
+
+const MAX_TRANSPARENT_CONNECTIONS: usize = 256;
 
 use crate::domain::TargetHost;
 use crate::proxy::ca::CertificateAuthority;
@@ -98,29 +100,67 @@ impl Default for TransparentConfig {
 
 /// Returns `true` for non-public destination IPs blocked on transparent non-AI passthrough.
 ///
-/// Rejects `0.0.0.0/8` (including OrbStack host gateway `0.250.250.254`), loopback, private
-/// RFC1918, link-local, broadcast, multicast, IPv6 unspecified/loopback/multicast/ULA/link-local,
-/// and IPv4-mapped IPv6 encodings of any blocked IPv4 address.
+/// Rejects all IANA non-globally-reachable IPv4/IPv6 ranges: `0.0.0.0/8` (including OrbStack
+/// `0.250.250.254`), loopback, RFC1918, CGNAT `100.64.0.0/10` (Tailscale/Alibaba IMDS),
+/// link-local `169.254.0.0/16`, IETF `192.0.0.0/24`, TEST-NETs, benchmarking `198.18.0.0/15`,
+/// multicast, reserved `240.0.0.0/4`, broadcast, IPv6 unspecified/loopback/multicast/ULA/
+/// link-local/site-local/NAT64/6to4/Teredo/documentation/discard, and IPv4-mapped/compatible IPv6.
 pub fn is_blocked_passthrough_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            v4.octets()[0] == 0
+            let o = v4.octets();
+            let is_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
+            let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+            let is_ietf = o[0] == 192 && o[1] == 0 && o[2] == 0;
+            let is_testnet = (o[0] == 192 && o[1] == 0 && o[2] == 2)
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113);
+            let is_reserved = o[0] >= 240;
+            o[0] == 0
                 || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_broadcast()
                 || v4.is_multicast()
+                || is_cgnat
+                || is_benchmark
+                || is_ietf
+                || is_testnet
+                || is_reserved
         }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_blocked_passthrough_ip(IpAddr::V4(mapped));
             }
-            let seg0 = v6.segments()[0];
+            let s = v6.segments();
+            // Deprecated IPv4-compatible `::/96`
+            if s[0..6] == [0, 0, 0, 0, 0, 0] {
+                return true;
+            }
+            // IPv4-translated `::ffff:0:0:0/96`
+            if s[0..5] == [0, 0, 0, 0, 0xffff] && s[5] == 0 {
+                return true;
+            }
+            // NAT64 well-known `64:ff9b::/96` and local-use `64:ff9b:1::/48`
+            if s[0] == 0x0064 && s[1] == 0xff9b {
+                return true;
+            }
+            // Discard `100::/64`, Teredo `2001::/32`, benchmarking `2001:2::/48`, doc `2001:db8::/32`
+            if (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+                || (s[0] == 0x2001 && (s[1] == 0 || (s[1] == 2 && s[2] == 0) || s[1] == 0x0db8))
+            {
+                return true;
+            }
+            // 6to4 `2002::/16` (embeds arbitrary IPv4)
+            if s[0] == 0x2002 {
+                return true;
+            }
             v6.is_unspecified()
                 || v6.is_loopback()
                 || v6.is_multicast()
-                || (seg0 & 0xfe00) == 0xfc00
-                || (seg0 & 0xffc0) == 0xfe80
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
         }
     }
 }
@@ -187,6 +227,7 @@ pub async fn serve_transparent_with_config_and_diagnostics(
     diagnostics: Arc<TlsDiagnostics>,
 ) -> io::Result<()> {
     let local_addr = listener.local_addr()?;
+    let sem = Arc::new(Semaphore::new(MAX_TRANSPARENT_CONNECTIONS));
     loop {
         tokio::select! {
             changed = shutdown.changed() => {
@@ -195,12 +236,25 @@ pub async fn serve_transparent_with_config_and_diagnostics(
                 }
             }
             accepted = listener.accept() => {
-                let (stream, peer) = accepted?;
+                let (stream, peer) = match accepted {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        warn!(error = %err, "transparent listener accept error; backing off briefly");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
+                let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                    warn!(peer = %peer, "transparent connection limit reached; dropping connection");
+                    drop(stream);
+                    continue;
+                };
                 let ca = Arc::clone(&ca);
                 let router = router.clone();
                 let config = config.clone();
                 let diagnostics = Arc::clone(&diagnostics);
                 tokio::spawn(async move {
+                    let _permit = permit;
                     if let Err(err) = handle_transparent_stream(
                         stream,
                         peer.to_string(),
@@ -316,10 +370,14 @@ async fn resolve_passthrough_target(
         && let Some(override_addr) = config.passthrough_connect_override
     {
         vec![override_addr]
-    } else if let Ok(ip) = sni.parse::<IpAddr>() {
-        vec![SocketAddr::new(ip, config.passthrough_port)]
     } else {
-        lookup_host((sni, config.passthrough_port)).await?.collect()
+        tokio::time::timeout(
+            config.read_timeout,
+            lookup_host((sni, config.passthrough_port)),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "passthrough DNS lookup timed out"))??
+        .collect()
     };
 
     if candidates.is_empty() {
@@ -347,5 +405,8 @@ async fn resolve_passthrough_target(
 
 pub(crate) fn is_self_listener_target(addr: SocketAddr, local_addr: SocketAddr) -> bool {
     addr.port() == local_addr.port()
-        && (addr.ip().is_loopback() || addr.ip().is_unspecified() || addr.ip() == local_addr.ip())
+        && (local_addr.ip().is_unspecified()
+            || addr.ip().is_loopback()
+            || addr.ip().is_unspecified()
+            || addr.ip() == local_addr.ip())
 }

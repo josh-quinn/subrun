@@ -7,13 +7,14 @@ on:
     - cron: "33 5 * * 2"
   branch_protection_rule:
 
-permissions: read-all
+permissions: {}
 
 jobs:
   analysis:
     name: scorecard
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       security-events: write
       id-token: write
     steps:

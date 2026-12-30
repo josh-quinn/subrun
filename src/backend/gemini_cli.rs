@@ -56,6 +56,10 @@ impl GeminiCliBackend {
             "stream-json".to_owned(),
             "--approval-mode".to_owned(),
             "plan".to_owned(),
+            "--extensions".to_owned(),
+            String::new(),
+            "--allowed-mcp-server-names".to_owned(),
+            String::new(),
         ];
         if req.model.starts_with("gemini-") {
             args.push("--model".to_owned());
@@ -83,10 +87,12 @@ impl Backend for GeminiCliBackend {
             append_section(&mut prompt, &json_prompt);
         }
 
+        let allowed_tool_names: Vec<String> = active_tools.iter().map(|t| t.name.clone()).collect();
         let args = Self::build_args(&req);
+        let isolated_cwd = tempfile::TempDir::new().map_err(BackendError::Io)?;
         let mut cmd = Command::new(&self.program);
         cmd.args(&args)
-            .current_dir("/tmp")
+            .current_dir(isolated_cwd.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -110,6 +116,7 @@ impl Backend for GeminiCliBackend {
         let output_format = req.output_format.clone();
 
         tokio::spawn(async move {
+            let _isolated_cwd_guard = isolated_cwd;
             let stderr_task = tokio::spawn(async move {
                 let mut collected = String::new();
                 if let Some(err_stream) = stderr {
@@ -136,7 +143,8 @@ impl Backend for GeminiCliBackend {
             });
 
             let mut lines = BufReader::new(stdout).lines();
-            let mut xml_parser = use_xml_tools.then(XmlToolCallParser::new);
+            let mut xml_parser = use_xml_tools
+                .then(|| XmlToolCallParser::new().with_allowed_tools(allowed_tool_names));
             let mut emitted_text = String::new();
             let mut usage = Usage::default();
             let mut saw_done = false;
