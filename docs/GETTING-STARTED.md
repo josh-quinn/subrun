@@ -40,7 +40,7 @@ cargo install --path .
 subrun --version
 ```
 
-You should see `subrun 1.0.0` (or the current tagged version).
+You should see `subrun 2.0.0` (or the current tagged version).
 
 ## Step 2: Run your first API-key tool through subrun
 
