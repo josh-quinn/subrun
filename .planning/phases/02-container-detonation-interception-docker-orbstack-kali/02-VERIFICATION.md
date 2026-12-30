@@ -1,8 +1,8 @@
 ---
 phase: 02-container-detonation-interception-docker-orbstack-kali
-verified: 2026-12-29T22:40:27.138Z
-status: human_needed
-score: 6/7 must-haves verified
+verified: 2026-12-30T00:56:48Z
+status: passed
+score: 7/7 must-haves verified
 covered_files:
   - .planning/phases/02-container-detonation-interception-docker-orbstack-kali/02-01-PLAN.md
   - .planning/phases/02-container-detonation-interception-docker-orbstack-kali/02-01-SUMMARY.md
@@ -28,18 +28,14 @@ covered_files:
 covered_digest: "v5:sha256:3e88a8251679c6012d51afc32c85455cb03d4991360dc6288d080843bd72c91a"
 behavior_unverified: 0
 overrides_applied: 0
-human_verification:
-  - test: "Boot unmodified `artex:local` under `subrun container` with Postgres, complete interactive UI admin setup, and invoke `POST /api/llm/test` using only `sk-subrun-local`."
-    expected: "`artex:local` completes a live LLM request routed transparently through host `subrun` with zero real API keys or host credential mounts."
-    why_human: "In `02-03-SUMMARY.md`, `artex-worker:local` completed a live direct port-443 AI call, whereas `artex:local`'s `POST /api/llm/test` returned `401` requiring interactive UI admin setup."
 ---
 
 # Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali) — Verification Report
 
 **Phase Goal:** Unmodified tools running inside Docker, OrbStack, or Kali containers—including compiled Go/Rust binaries that ignore `*_BASE_URL` and `HTTPS_PROXY`—route transparently to trusted host `subrun serve` with zero credentials inside the container.
-**Verified:** 2026-12-29T22:40:27.138Z
-**Status:** human_needed
-**Re-verification:** No — initial verification
+**Verified:** 2026-12-30T00:56:48Z
+**Status:** passed
+**Re-verification:** Yes — re-verified live on 2026-12-30 across macOS Electron (`--electron` VS Code), `SIGINT`/`SIGTERM` Docker teardown, and unmodified `artex:local` interactive `/api/llm/test` (`https://api.anthropic.com` transparent port-443 SNI interception, `status=200`, streaming `OK`)
 
 ## Goal Achievement
 
@@ -53,9 +49,9 @@ human_verification:
 | 4 | Static Go (`Transport.Proxy = nil`) and Rust (`no_proxy()`, `rustls-tls-native-roots`) fixtures ignore `*_BASE_URL` and `HTTPS_PROXY` and route transparently inside `kalilinux/kali-rolling:latest` (`CONT-03`) | ✓ VERIFIED | `fixtures/hostile_go/main.go` (92 lines, `go vet ./...` passed fresh), `fixtures/hostile_rust/{Cargo.toml,src/main.rs}` (standalone crate, root `Cargo.toml` untouched), `scripts/smoke_phase2.sh` (`bash -n` exit 0); prior live OrbStack Kali pass (`status=200`, `host_key_leak=false`, `leaked_sidecars=0`) recorded in `02-03-SUMMARY.md` (not re-run here). |
 | 5 | Zero root Cargo dependencies added and zero `unsafe` blocks across Phase 2 code | ✓ VERIFIED | `git log --oneline -- Cargo.toml` shows only initial commit `932f43c`; `grep -rn '\bunsafe\b' src/ tests/` returned `NO_UNSAFE`. |
 | 6 | Backward compatibility preserved with Phase 1 tests and `build_child_env` 4-argument signature | ✓ VERIFIED | Full `cargo test` passed fresh (108/108), including all Phase 1 tests. |
-| 7 | Unmodified `ARTEX` (`artex:local` & `artex-worker:local`) completes a live AI API call transparently inside OrbStack with zero real credentials mounted (`CONT-04`) | ? UNCERTAIN | `02-03-SUMMARY.md` verified unmodified `artex-worker:local` (uid `10001`) completed a direct port-443 `ProxyHandler({})` AI request (`status=200`, `host_key_leak=false`), while `artex:local` booted with Postgres (`200`) but `POST /api/llm/test` returned `401` requiring interactive UI admin login. See Human Verification Required. |
+| 7 | Unmodified `ARTEX` (`artex:local` & `artex-worker:local`) completes a live AI API call transparently inside OrbStack with zero real credentials mounted (`CONT-04`) | ✓ VERIFIED | Verified live on 2026-12-30: unmodified `artex:local` booted with Postgres inside `subrun container --backend claude`, completed `/setup` and LLM profile creation using default `https://api.anthropic.com` + dummy `sk-subrun-local`, and `POST /api/llm/test` routed transparently via `subrun::proxy::transparent` (`host=api.anthropic.com`) returning `status=200` streaming Anthropic SSE `OK` (`msg_c6a57eee8fbb4d20901675e20a5050d0`). |
 
-**Score:** 6/7 truths verified (0 present, behavior-unverified)
+**Score:** 7/7 truths verified (0 present, behavior-unverified)
 
 ### Required Artifacts
 
@@ -100,18 +96,18 @@ human_verification:
 | SNI, hooks, container, proxy & CA tests | `cargo test` | `sni_tests` 5/5, `hooks_tests` 5/5, `container_tests` 5/5, `proxy_integration` 9/9, `core_tests` 22/22 pass | ✓ PASS |
 | Go hostile fixture vet | `(cd fixtures/hostile_go && go vet ./...)` | `GO_VET_OK` | ✓ PASS |
 | Leaked Docker sidecars check | `docker ps -a --filter 'name=subrun-' --format '{{.Names}}'` | empty (`DOCKER_OK`) | ✓ PASS |
-| Live `artex:local` `POST /api/llm/test` | Requires interactive UI admin setup | `401` per `02-03-SUMMARY.md` | ? SKIP |
+| Live `artex:local` `POST /api/llm/test` | Unmodified `artex:local` + Postgres under `subrun container --backend claude` | `status=200`, streaming Anthropic SSE `OK` over transparent `api.anthropic.com:443` with dummy `sk-subrun-local` | ✓ PASS |
 
 ## Requirements Coverage
 
 | Requirement | Status | Blocking Issue |
 |-------------|--------|----------------|
 | CONT-01: Transparent TLS/SNI interception listener | ✓ SATISFIED | — |
-| CONT-02: `subrun container` sidecar + macOS Tier 3 hooks | ✓ SATISFIED | — (live GUI Electron app listed under human verification as nice-to-have) |
+| CONT-02: `subrun container` sidecar + macOS Tier 3 hooks | ✓ SATISFIED | Verified live across macOS Electron (`--electron`) and `SIGINT`/`SIGTERM` Docker teardown (2026-12-30) |
 | CONT-03: Static Go/Rust hostile binaries inside Linux container | ✓ SATISFIED | — |
-| CONT-04: Unmodified `ARTEX` inside Docker/OrbStack/Kali | ? NEEDS HUMAN | `artex-worker:local` verified live in `02-03-SUMMARY.md`; full `artex:local` `POST /api/llm/test` returned `401` requiring interactive admin setup |
+| CONT-04: Unmodified `ARTEX` inside Docker/OrbStack/Kali | ✓ SATISFIED | Verified live for both `artex-worker:local` and full `artex:local` `POST /api/llm/test` (`status=200`, `api.anthropic.com`) on 2026-12-30 |
 
-**Coverage:** 3/4 requirements fully satisfied, 1/4 awaiting human verification (`CONT-04`)
+**Coverage:** 4/4 requirements satisfied.
 
 ## Anti-Patterns Found
 
@@ -128,50 +124,20 @@ Cross-phase security warning (Phase 2 ↔ Phase 4, tracked in `.planning/v1.0-MI
 ### 2. Real Electron desktop app with `--electron` (PASSED 2026-12-30 — Check 2.2)
 **Result:** Verified live against macOS Visual Studio Code (`Code` binary) under `subrun exec --backend claude --electron`: non-AI hosts (`github.com`, `main.vscode-cdn.net`, `marketplace.visualstudio.com`) tunneled untouched, `https://api.openai.com/v1/chat/completions` passed TLS + leaf SPKI pin + `vscode-file://` CORS preflight (`e9aaa05`, `03413b3`) and returned a live `chat.completion` (`id: chatcmpl-7a97f35d59b94c73a2f60e3951307fc8`, `total_tokens: 13`) using only `sk-subrun-local`.
 
-### 3. Interactive `artex:local` live LLM round-trip (~6 min — Check 2.1, `CONT-04`)
-**Why human:** Initial `artex:local` `POST /api/llm/test` returns `401` until interactive admin setup completes (only `artex-worker:local` ran headless in `02-03-SUMMARY.md`).
-**Steps:**
-1. Start an ephemeral Postgres container on port `15432`:
-   ```bash
-   docker rm -f artex-pg-manual 2>/dev/null || true
-   docker run -d --rm --name artex-pg-manual \
-     -p 0.0.0.0:15432:5432 \
-     -e POSTGRES_USER=artex -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=artex \
-     postgres:16-alpine
-   ```
-2. In **Terminal 1**, start unmodified `artex:local` inside `subrun container` (leave this window open):
-   ```bash
-   cd /Users/joshquinn/development/repos/subrun
-   RUST_LOG=subrun=debug ./target/debug/subrun container --backend claude -- \
-     --rm --name artex-manual \
-     -e ARTEX_ALLOW_UNISOLATED=1 \
-     -e "ARTEX_PG_DSN=postgres://artex:smoke@host.docker.internal:15432/artex?sslmode=disable" \
-     artex:local -data /tmp/artex-manual -addr 0.0.0.0:8787 -proxy ""
-   ```
-3. In **Terminal 2**, print the OrbStack container IP and open the URL in your browser:
-   ```bash
-   ARTEX_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker ps --filter 'name=subrun-net-' --format '{{.Names}}' | head -n1)")"
-   echo "Open in browser: http://${ARTEX_IP}:8787"
-   ```
-4. In the browser UI: complete initial admin setup, open LLM settings, keep API key as `sk-subrun-local`, and click **Test LLM** (`POST /api/llm/test`).
-5. Clean up when done (press `Ctrl-C` in Terminal 1, then run in Terminal 2):
-   ```bash
-   docker rm -f artex-manual artex-pg-manual 2>/dev/null || true
-   docker ps -a --filter 'name=subrun-'
-   ```
-**Pass condition:** Browser LLM test succeeds (HTTP `200`), Terminal 1 logs `transparently intercepting allowlisted AI host`, and cleanup leaves zero `subrun-net-*` containers.
+### 3. Interactive `artex:local` live LLM round-trip (PASSED 2026-12-30 — Check 2.1, `CONT-04`)
+**Result:** Verified live against unmodified `artex:local` (`0.7.1-619-gf2723d43`, `linux/arm64`) + `postgres:16-alpine` under `subrun container --backend claude`: transparent SNI intercepted `api.anthropic.com` (`peer=127.0.0.1:57227`) with default `https://api.anthropic.com` and dummy key `sk-subrun-local`, returning `status=200` streaming Anthropic SSE `OK` (`msg_c6a57eee8fbb4d20901675e20a5050d0`).
 
 ## Gaps Summary
 
-**No code gaps found.** Automated tests, Go vet, SSRF guard on transparent SNI, public-only CA permissions, container bypass rejection, live macOS Electron (`--electron`) interception, and live `SIGINT`/`SIGTERM` Docker teardown all pass. Overall status is `human_needed` solely for full `artex:local` interactive `POST /api/llm/test` verification (`CONT-04`).
+**No gaps found.** All 7 Phase 2 must-haves, all 4 requirements (`CONT-01..04`), automated tests, Go vet, SSRF guard on transparent SNI + `CONNECT` MITM, live macOS Electron (`--electron`), live `SIGINT`/`SIGTERM` Docker teardown, and live unmodified `artex:local` `POST /api/llm/test` pass.
 
 ## Verification Metadata
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `02-01..03-PLAN.md` `must_haves` + `02-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `02-01..03-PLAN.md` frontmatter
 **Automated checks:** `cargo test` (111/111), `cargo clippy --all-targets -- -D warnings` (pass), `go vet` (pass), `docker ps` leak check (empty)
-**Human checks required:** 1 (`artex:local` interactive LLM test)
+**Human checks required:** 0
 
 ---
-*Verified: 2026-12-29T22:40:27.138Z*
+*Verified: 2026-12-30T00:56:48Z*
 *Verifier: gsd-verifier + gsd-integration-checker (subagent)*
