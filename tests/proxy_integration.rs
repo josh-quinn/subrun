@@ -16,7 +16,9 @@ use tokio_rustls::TlsConnector;
 
 use subrun::backend::Backend;
 use subrun::bridge::xml::{CLOSE_TAG, OPEN_TAG};
-use subrun::domain::{BackendError, BackendId, CanonicalEvent, CanonicalRequest, StopReason, Usage};
+use subrun::domain::{
+    BackendError, BackendId, CanonicalEvent, CanonicalRequest, StopReason, Usage,
+};
 use subrun::proxy::ca::CertificateAuthority;
 use subrun::proxy::diagnostics::TlsDiagnostics;
 use subrun::proxy::mitm::{MitmConfig, serve_mitm, serve_mitm_with_config};
@@ -64,7 +66,9 @@ impl Backend for MockBackend {
     }
 }
 
-async fn start_proxy(backend: Arc<MockBackend>) -> (u16, u16, TempDir, Certificate, watch::Sender<bool>) {
+async fn start_proxy(
+    backend: Arc<MockBackend>,
+) -> (u16, u16, TempDir, Certificate, watch::Sender<bool>) {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -131,8 +135,14 @@ async fn tier1_plaintext_openai_and_anthropic_streaming_and_non_streaming() {
         .json()
         .await
         .unwrap();
-    assert_eq!(openai_json["choices"][0]["message"]["content"], "Hello subrun!");
-    assert_eq!(backend.last_request().unwrap().messages[0].content, "Say hi");
+    assert_eq!(
+        openai_json["choices"][0]["message"]["content"],
+        "Hello subrun!"
+    );
+    assert_eq!(
+        backend.last_request().unwrap().messages[0].content,
+        "Say hi"
+    );
 
     let openai_sse = client
         .post(format!("http://127.0.0.1:{http_port}/v1/chat/completions"))
@@ -224,7 +234,10 @@ async fn tier2_mitm_intercepts_hardcoded_openai_and_anthropic_tls_endpoints() {
         .json()
         .await
         .unwrap();
-    assert_eq!(openai_resp["choices"][0]["message"]["content"], "Hello subrun!");
+    assert_eq!(
+        openai_resp["choices"][0]["message"]["content"],
+        "Hello subrun!"
+    );
     assert_eq!(
         backend.last_request().unwrap().messages[0].content,
         "Intercept OpenAI"
@@ -286,13 +299,17 @@ async fn tier2_non_ai_host_tunnels_untouched_without_mitm() {
     let mut proxy_conn = tokio::net::TcpStream::connect(("127.0.0.1", mitm_port))
         .await
         .unwrap();
-    let req = format!("CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n");
+    let req =
+        format!("CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n");
     proxy_conn.write_all(req.as_bytes()).await.unwrap();
 
     let mut hdr = [0u8; 128];
     let n = proxy_conn.read(&mut hdr).await.unwrap();
     let resp = String::from_utf8_lossy(&hdr[..n]);
-    assert!(resp.starts_with("HTTP/1.1 200"), "unexpected response: {resp}");
+    assert!(
+        resp.starts_with("HTTP/1.1 200"),
+        "unexpected response: {resp}"
+    );
 
     let payload = b"raw-non-ai-tunnel-bytes";
     proxy_conn.write_all(payload).await.unwrap();
@@ -394,7 +411,12 @@ async fn electron_origin_cors_allows_desktop_schemes_and_blocks_web_origins() {
         .send()
         .await
         .unwrap();
-    assert!(web_preflight.headers().get("access-control-allow-origin").is_none());
+    assert!(
+        web_preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
 
     // /healthz never emits CORS headers even for Electron origins.
     let health = client
@@ -403,7 +425,12 @@ async fn electron_origin_cors_allows_desktop_schemes_and_blocks_web_origins() {
         .send()
         .await
         .unwrap();
-    assert!(health.headers().get("access-control-allow-origin").is_none());
+    assert!(
+        health
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
 
     let _ = shutdown.send(true);
 }
@@ -432,12 +459,11 @@ impl Backend for ScriptedBackend {
         req: CanonicalRequest,
     ) -> Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError> {
         self.seen.lock().unwrap().push(req);
-        let turn = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| vec![Ok(CanonicalEvent::Done { stop_reason: StopReason::EndTurn })]);
+        let turn = self.queue.lock().unwrap().pop_front().unwrap_or_else(|| {
+            vec![Ok(CanonicalEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            })]
+        });
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(async move {
             for item in turn {
@@ -702,7 +728,13 @@ async fn tier1_and_tier2_openai_two_turn_parallel_tool_loops_stream_and_json() {
         assert_no_xml_bridge_tags(&t1_raw);
         let t1: Value = serde_json::from_str(&t1_raw).unwrap();
         assert_eq!(t1["choices"][0]["finish_reason"], "tool_calls");
-        assert_eq!(t1["choices"][0]["message"]["tool_calls"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            t1["choices"][0]["message"]["tool_calls"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
 
         let t2: Value = client
             .post(&url)
@@ -725,12 +757,18 @@ async fn tier1_and_tier2_openai_two_turn_parallel_tool_loops_stream_and_json() {
             .await
             .unwrap();
         assert_eq!(
-            t2["choices"][0]["message"]["content"],
-            "Dublin is 14C and 2+3=5.",
+            t2["choices"][0]["message"]["content"], "Dublin is 14C and 2+3=5.",
             "{label} non-streaming turn 2 failed"
         );
         let seen = backend.take_seen();
-        assert_eq!(seen[1].messages[2].tool_result.as_ref().unwrap().tool_call_id, "call_wx");
+        assert_eq!(
+            seen[1].messages[2]
+                .tool_result
+                .as_ref()
+                .unwrap()
+                .tool_call_id,
+            "call_wx"
+        );
 
         // Streaming 2-turn loop
         backend.push_turn(parallel_tool_turn());
@@ -838,7 +876,10 @@ async fn tier1_and_tier2_anthropic_two_turn_tool_loops_stream_and_json() {
             .unwrap();
         assert_no_xml_bridge_tags(&t1_raw);
         let t1: Value = serde_json::from_str(&t1_raw).unwrap();
-        assert_eq!(t1["stop_reason"], "tool_use", "{label} stop_reason mismatch");
+        assert_eq!(
+            t1["stop_reason"], "tool_use",
+            "{label} stop_reason mismatch"
+        );
         assert_eq!(t1["content"].as_array().unwrap().len(), 2);
 
         let t2: Value = client
@@ -941,7 +982,9 @@ async fn structured_json_strips_fences_and_handles_eof_pre_tool_and_mid_stream_e
     let anthropic_url = format!("http://127.0.0.1:{http_port}/v1/messages");
 
     // 1. OpenAI non-streaming json_object strips fences.
-    backend.push_turn(final_text_turn("```json\n{\"city\":\"Dublin\",\"ok\":true}\n```"));
+    backend.push_turn(final_text_turn(
+        "```json\n{\"city\":\"Dublin\",\"ok\":true}\n```",
+    ));
     let oai_obj: Value = client
         .post(&openai_url)
         .json(&json!({
@@ -956,15 +999,23 @@ async fn structured_json_strips_fences_and_handles_eof_pre_tool_and_mid_stream_e
         .json()
         .await
         .unwrap();
-    let parsed_obj: Value =
-        serde_json::from_str(oai_obj["choices"][0]["message"]["content"].as_str().unwrap()).unwrap();
+    let parsed_obj: Value = serde_json::from_str(
+        oai_obj["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(parsed_obj, json!({ "city": "Dublin", "ok": true }));
 
     // 2. OpenAI streaming json_schema splits fence across chunks and strips cleanly.
     backend.push_turn(vec![
         Ok(CanonicalEvent::TextDelta("```json\n{\"city\":".to_owned())),
-        Ok(CanonicalEvent::TextDelta("\"Cork\",\"temp\":13}\n```".to_owned())),
-        Ok(CanonicalEvent::Done { stop_reason: StopReason::EndTurn }),
+        Ok(CanonicalEvent::TextDelta(
+            "\"Cork\",\"temp\":13}\n```".to_owned(),
+        )),
+        Ok(CanonicalEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }),
     ]);
     let oai_sse = client
         .post(&openai_url)
@@ -1026,9 +1077,9 @@ async fn structured_json_strips_fences_and_handles_eof_pre_tool_and_mid_stream_e
     );
 
     // 4. EOF without Done still flushes normalized JSON.
-    backend.push_turn(vec![
-        Ok(CanonicalEvent::TextDelta("```json\n{\"eof\":true}\n```".to_owned())),
-    ]);
+    backend.push_turn(vec![Ok(CanonicalEvent::TextDelta(
+        "```json\n{\"eof\":true}\n```".to_owned(),
+    ))]);
     let eof_sse = client
         .post(&anthropic_url)
         .json(&json!({
@@ -1049,7 +1100,9 @@ async fn structured_json_strips_fences_and_handles_eof_pre_tool_and_mid_stream_e
 
     // 5. Text buffered before ToolCallStart is normalized and flushed before the tool call.
     backend.push_turn(vec![
-        Ok(CanonicalEvent::TextDelta("```json\n{\"step\":1}\n```".to_owned())),
+        Ok(CanonicalEvent::TextDelta(
+            "```json\n{\"step\":1}\n```".to_owned(),
+        )),
         Ok(CanonicalEvent::ToolCallStart {
             index: 0,
             id: "call_1".to_owned(),
@@ -1060,7 +1113,9 @@ async fn structured_json_strips_fences_and_handles_eof_pre_tool_and_mid_stream_e
             arguments_json: "{}".to_owned(),
         }),
         Ok(CanonicalEvent::ToolCallEnd { index: 0 }),
-        Ok(CanonicalEvent::Done { stop_reason: StopReason::ToolUse }),
+        Ok(CanonicalEvent::Done {
+            stop_reason: StopReason::ToolUse,
+        }),
     ]);
     let pre_tool_sse = client
         .post(&openai_url)
@@ -1083,7 +1138,9 @@ async fn structured_json_strips_fences_and_handles_eof_pre_tool_and_mid_stream_e
 
     // 6. Mid-stream error discards buffered partial text instead of flushing it with the error.
     backend.push_turn(vec![
-        Ok(CanonicalEvent::TextDelta("```json\n{\"partial\":".to_owned())),
+        Ok(CanonicalEvent::TextDelta(
+            "```json\n{\"partial\":".to_owned(),
+        )),
         Err("boom".to_owned()),
     ]);
     let err_sse = client
@@ -1349,7 +1406,10 @@ async fn transparent_sni_default_blocks_loopback_passthrough_target() {
 
     let mut buf = [0u8; 64];
     let n = client.read(&mut buf).await.unwrap();
-    assert_eq!(n, 0, "expected blocked loopback passthrough to close cleanly");
+    assert_eq!(
+        n, 0,
+        "expected blocked loopback passthrough to close cleanly"
+    );
 
     trap_task.await.unwrap();
     assert!(

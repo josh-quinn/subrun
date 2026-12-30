@@ -86,10 +86,11 @@ pub fn parse_unix_mode(raw: &str) -> Result<u32, BridgeTransportError> {
             reason: "expected octal digits (e.g. 0600 or 0660)".to_owned(),
         });
     }
-    let mode = u32::from_str_radix(digits, 8).map_err(|_| BridgeTransportError::InvalidUnixMode {
-        raw: raw.to_owned(),
-        reason: "mode overflows u32".to_owned(),
-    })?;
+    let mode =
+        u32::from_str_radix(digits, 8).map_err(|_| BridgeTransportError::InvalidUnixMode {
+            raw: raw.to_owned(),
+            reason: "mode overflows u32".to_owned(),
+        })?;
     validate_unix_mode(mode, raw)
 }
 
@@ -690,7 +691,9 @@ pub async fn run_bridge_stdio(connect: &str) -> Result<i32, BridgeTransportError
             #[cfg(not(unix))]
             {
                 let _ = (path, stdin, stdout);
-                return Err(BridgeTransportError::UnsupportedPlatform("unix socket bridge"));
+                return Err(BridgeTransportError::UnsupportedPlatform(
+                    "unix socket bridge",
+                ));
             }
         }
     }
@@ -712,7 +715,9 @@ mod tests {
         assert_eq!(parse_unix_mode("0o660").unwrap(), 0o660);
         assert_eq!(parse_unix_mode("0640").unwrap(), 0o640);
 
-        for bad in ["", "0000", "0o0", "0666", "0602", "0777", "01000", "0888", "rwx"] {
+        for bad in [
+            "", "0000", "0o0", "0666", "0602", "0777", "01000", "0888", "rwx",
+        ] {
             assert!(
                 parse_unix_mode(bad).is_err(),
                 "expected parse_unix_mode({bad:?}) to fail"
@@ -754,7 +759,12 @@ mod tests {
             bind_unix_listener_checked(&symlink, 0o600),
             Err(BridgeTransportError::RefusedNonSocket { .. })
         ));
-        assert!(std::fs::symlink_metadata(&symlink).unwrap().file_type().is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&symlink)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(std::fs::read(&regular).unwrap(), b"keep-me");
 
         let sock = dir.join("subrun.sock");
@@ -824,7 +834,10 @@ mod tests {
             std::env::set_current_dir(td.path()).unwrap();
             let parsed = parse_connect_endpoint("noext");
             std::env::set_current_dir(prev).unwrap();
-            assert_eq!(parsed.unwrap(), ConnectEndpoint::Unix(PathBuf::from("noext")));
+            assert_eq!(
+                parsed.unwrap(),
+                ConnectEndpoint::Unix(PathBuf::from("noext"))
+            );
         }
     }
 

@@ -272,7 +272,8 @@ async fn vscode_lm_backend_round_trips_auth_streaming_tool_calls_and_pool_failov
         ],
         PoolConfig::default(),
     );
-    let pool_events = drain_events(pool.complete(text_request()).await.expect("pool failover")).await;
+    let pool_events =
+        drain_events(pool.complete(text_request()).await.expect("pool failover")).await;
     assert!(pool_events.contains(&CanonicalEvent::TextDelta("from-bridge".to_owned())));
     assert!(pool_events.contains(&CanonicalEvent::Done {
         stop_reason: StopReason::EndTurn,

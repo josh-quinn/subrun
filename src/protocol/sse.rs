@@ -24,10 +24,8 @@ pub fn format_sse_done() -> String {
 
 pub trait SseEncoder: Send + 'static {
     fn start_frames(&mut self) -> Vec<String>;
-    fn encode_frame(
-        &mut self,
-        event: CanonicalEvent,
-    ) -> Result<Vec<String>, StreamTransitionError>;
+    fn encode_frame(&mut self, event: CanonicalEvent)
+    -> Result<Vec<String>, StreamTransitionError>;
     fn error_frames(&mut self, message: &str) -> Vec<String>;
     fn finish_frames(&mut self) -> Vec<String>;
 }

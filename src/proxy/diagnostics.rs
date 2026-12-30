@@ -120,9 +120,10 @@ pub fn classify_tls_handshake_error(err: &io::Error) -> (TlsFailureCategory, Str
                 TlsFailureCategory::BadCertificate,
                 "alert:BadCertificate".to_owned(),
             ),
-            rustls::Error::AlertReceived(alert) => {
-                (TlsFailureCategory::OtherTlsError, format!("alert:{alert:?}"))
-            }
+            rustls::Error::AlertReceived(alert) => (
+                TlsFailureCategory::OtherTlsError,
+                format!("alert:{alert:?}"),
+            ),
             rustls::Error::InvalidMessage(_) => (
                 TlsFailureCategory::OtherTlsError,
                 "rustls:invalid_message".to_owned(),
@@ -261,9 +262,8 @@ mod tests {
         assert_eq!(cat, TlsFailureCategory::UnknownCA);
         assert_eq!(detail, "alert:UnknownCA");
 
-        let (cat, detail) = classify_tls_handshake_error(&tls_alert_io_error(
-            AlertDescription::CertificateUnknown,
-        ));
+        let (cat, detail) =
+            classify_tls_handshake_error(&tls_alert_io_error(AlertDescription::CertificateUnknown));
         assert_eq!(cat, TlsFailureCategory::CertificateUnknown);
         assert_eq!(detail, "alert:CertificateUnknown");
 
@@ -334,7 +334,11 @@ mod tests {
     #[test]
     fn ring_buffer_evicts_oldest_and_counters_saturate() {
         let diag = TlsDiagnostics::default();
-        let hosts = [TargetHost::OpenAi, TargetHost::Anthropic, TargetHost::Gemini];
+        let hosts = [
+            TargetHost::OpenAi,
+            TargetHost::Anthropic,
+            TargetHost::Gemini,
+        ];
         let alerts = [
             AlertDescription::UnknownCA,
             AlertDescription::CertificateUnknown,
@@ -423,10 +427,7 @@ mod tests {
         assert_eq!(diag_json["status"], "ok");
         assert_eq!(diag_json["backend"], "claude");
         assert_eq!(diag_json["tls_diagnostics"]["total_failures"], 1);
-        assert_eq!(
-            diag_json["tls_diagnostics"]["by_category"]["unknown_ca"],
-            1
-        );
+        assert_eq!(diag_json["tls_diagnostics"]["by_category"]["unknown_ca"], 1);
         assert_eq!(
             diag_json["tls_diagnostics"]["recent"][0]["host"],
             "api.openai.com"

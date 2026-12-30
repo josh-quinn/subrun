@@ -98,7 +98,11 @@ pub fn parse_client_hello_sni(buf: &[u8]) -> SniParseResult {
             return SniParseResult::Malformed("invalid TLS record length");
         }
 
-        if handshake.len().checked_add(record_len).is_none_or(|n| n > MAX_CLIENT_HELLO_BYTES) {
+        if handshake
+            .len()
+            .checked_add(record_len)
+            .is_none_or(|n| n > MAX_CLIENT_HELLO_BYTES)
+        {
             return SniParseResult::Malformed("ClientHello exceeds max handshake size");
         }
 
@@ -117,8 +121,9 @@ pub fn parse_client_hello_sni(buf: &[u8]) -> SniParseResult {
             if handshake[0] != TLS_HANDSHAKE_CLIENT_HELLO {
                 return SniParseResult::Malformed("expected ClientHello handshake message");
             }
-            let body_len =
-                (usize::from(handshake[1]) << 16) | (usize::from(handshake[2]) << 8) | usize::from(handshake[3]);
+            let body_len = (usize::from(handshake[1]) << 16)
+                | (usize::from(handshake[2]) << 8)
+                | usize::from(handshake[3]);
             let total_len = match TLS_HANDSHAKE_HEADER_LEN.checked_add(body_len) {
                 Some(n) if n <= MAX_CLIENT_HELLO_BYTES => n,
                 _ => return SniParseResult::Malformed("ClientHello exceeds max handshake size"),

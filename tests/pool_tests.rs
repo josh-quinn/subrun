@@ -154,9 +154,11 @@ fn config_validation_rejects_invalid_inputs_and_allows_self_pin_and_empty_pool()
 
     // Default missing returns Ok(None).
     let missing_default = td.path().join("absent.json");
-    assert!(load_config_with_default(None, Some(&missing_default))
-        .unwrap()
-        .is_none());
+    assert!(
+        load_config_with_default(None, Some(&missing_default))
+            .unwrap()
+            .is_none()
+    );
 
     // Explicit missing fails closed.
     assert!(matches!(
@@ -195,16 +197,13 @@ fn config_validation_rejects_invalid_inputs_and_allows_self_pin_and_empty_pool()
     assert_eq!(minimal.default_cooldown_secs, 60);
 
     // Duplicate pool member rejected.
-    let dup: SubrunConfig =
-        serde_json::from_str(r#"{ "pool": ["claude", "claude"] }"#).unwrap();
+    let dup: SubrunConfig = serde_json::from_str(r#"{ "pool": ["claude", "claude"] }"#).unwrap();
     assert!(dup.validate().is_err());
 
     // Zero sticky_ttl_secs / default_cooldown_secs rejected.
-    let zero_ttl: SubrunConfig =
-        serde_json::from_str(r#"{ "sticky_ttl_secs": 0 }"#).unwrap();
+    let zero_ttl: SubrunConfig = serde_json::from_str(r#"{ "sticky_ttl_secs": 0 }"#).unwrap();
     assert!(zero_ttl.validate().is_err());
-    let zero_cd: SubrunConfig =
-        serde_json::from_str(r#"{ "default_cooldown_secs": 0 }"#).unwrap();
+    let zero_cd: SubrunConfig = serde_json::from_str(r#"{ "default_cooldown_secs": 0 }"#).unwrap();
     assert!(zero_cd.validate().is_err());
 
     // Invalid wildcards rejected.
@@ -299,8 +298,15 @@ fn config_validation_rejects_invalid_inputs_and_allows_self_pin_and_empty_pool()
         parse_pool_arg("claude,copilot,vscode-lm").unwrap(),
         vec![BackendId::Claude, BackendId::Copilot, BackendId::VscodeLm]
     );
-    for bad in ["", "   ", "claude,", ",copilot", "claude, ,agy", "claude,unknown", "claude,claude"]
-    {
+    for bad in [
+        "",
+        "   ",
+        "claude,",
+        ",copilot",
+        "claude, ,agy",
+        "claude,unknown",
+        "claude,claude",
+    ] {
         assert!(parse_pool_arg(bad).is_err(), "expected bad pool '{bad}'");
     }
 
@@ -334,7 +340,10 @@ fn config_validation_rejects_invalid_inputs_and_allows_self_pin_and_empty_pool()
             },
             ..SubrunConfig::default()
         };
-        assert!(cfg.validate().is_ok(), "expected valid loopback url {good_url}");
+        assert!(
+            cfg.validate().is_ok(),
+            "expected valid loopback url {good_url}"
+        );
     }
     for bad_url in [
         "http://0.0.0.0:4000/v1/chat/completions",
@@ -351,7 +360,10 @@ fn config_validation_rejects_invalid_inputs_and_allows_self_pin_and_empty_pool()
             },
             ..SubrunConfig::default()
         };
-        assert!(cfg.validate().is_err(), "expected rejected non-loopback url {bad_url}");
+        assert!(
+            cfg.validate().is_err(),
+            "expected rejected non-loopback url {bad_url}"
+        );
         assert!(
             subrun::backend::vscode_lm::VscodeLmBackend::new(bad_url).is_err(),
             "VscodeLmBackend::new must reject {bad_url}"
@@ -399,11 +411,12 @@ fn config_validation_rejects_invalid_inputs_and_allows_self_pin_and_empty_pool()
             r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":5}}"#,
         )
         .unwrap();
-    assert!(
-        finish_events
-            .iter()
-            .any(|e| matches!(e, CanonicalEvent::Done { stop_reason: StopReason::EndTurn }))
-    );
+    assert!(finish_events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::Done {
+            stop_reason: StopReason::EndTurn
+        }
+    )));
     let trailing_done = sse_parser.parse_line("data: [DONE]").unwrap();
     assert!(
         trailing_done.is_empty(),
@@ -597,7 +610,10 @@ async fn rolling_5h_and_7d_windows_shed_at_90_percent_and_evict_with_manual_cloc
     // Turn 1 hits A and records 90 tokens immediately from first_event.
     let rx1 = pool.complete(make_req("m", None, "first")).await.unwrap();
     let evs1 = drain_events(rx1).await;
-    assert!(evs1.iter().any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "a-tok")));
+    assert!(
+        evs1.iter()
+            .any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "a-tok"))
+    );
     assert_eq!(a.call_count(), 1);
     assert_eq!(b.call_count(), 0);
 
@@ -605,7 +621,10 @@ async fn rolling_5h_and_7d_windows_shed_at_90_percent_and_evict_with_manual_cloc
     clock.advance(Duration::from_secs(WINDOW_5H_SECS - 1));
     let rx2 = pool.complete(make_req("m", None, "second")).await.unwrap();
     let evs2 = drain_events(rx2).await;
-    assert!(evs2.iter().any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "b-spill")));
+    assert!(
+        evs2.iter()
+            .any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "b-spill"))
+    );
     assert_eq!(a.call_count(), 1);
     assert_eq!(b.call_count(), 1);
 
@@ -613,7 +632,10 @@ async fn rolling_5h_and_7d_windows_shed_at_90_percent_and_evict_with_manual_cloc
     clock.advance(Duration::from_secs(1));
     let rx3 = pool.complete(make_req("m", None, "third")).await.unwrap();
     let evs3 = drain_events(rx3).await;
-    assert!(evs3.iter().any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "a-recovered")));
+    assert!(
+        evs3.iter()
+            .any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "a-recovered"))
+    );
     assert_eq!(a.call_count(), 2);
 
     // Also verify 7d request window sheds at 9/10 and evicts at 7d exact.
@@ -766,7 +788,9 @@ async fn must_not_1_no_concurrent_speculative_requests_when_primary_succeeds() {
         10,
         5,
     )]));
-    let b = Arc::new(MockBackend::new(vec![MockBackend::ok_text("should-not-run")]));
+    let b = Arc::new(MockBackend::new(vec![MockBackend::ok_text(
+        "should-not-run",
+    )]));
     let pool = PooledBackend::new(
         vec![
             PoolMember {
@@ -782,7 +806,11 @@ async fn must_not_1_no_concurrent_speculative_requests_when_primary_succeeds() {
     );
 
     let events = drain_events(pool.complete(make_req("m", None, "once")).await.unwrap()).await;
-    assert!(events.iter().any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "primary-ok")));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "primary-ok"))
+    );
     assert_eq!(a.call_count(), 1);
     assert_eq!(b.call_count(), 0);
 }
@@ -814,13 +842,20 @@ async fn must_not_2_no_mid_stream_failover_after_first_text_delta() {
     let events = drain_events(pool.complete(make_req("m", None, "stream")).await.unwrap()).await;
     assert_eq!(events.len(), 2);
     assert!(matches!(&events[0], Ok(CanonicalEvent::TextDelta(t)) if t == "partial"));
-    assert!(matches!(&events[1], Err(BackendError::UpstreamStatus { status: 429, .. })));
+    assert!(matches!(
+        &events[1],
+        Err(BackendError::UpstreamStatus { status: 429, .. })
+    ));
     assert_eq!(a.call_count(), 1);
     assert_eq!(b.call_count(), 0);
 
     // Subsequent turn avoids A because mid-stream 429 recorded a cooldown for future turns.
     let events2 = drain_events(pool.complete(make_req("m", None, "next")).await.unwrap()).await;
-    assert!(events2.iter().any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "never-called")));
+    assert!(
+        events2
+            .iter()
+            .any(|e| matches!(e, Ok(CanonicalEvent::TextDelta(t)) if t == "never-called"))
+    );
     assert_eq!(a.call_count(), 1);
     assert_eq!(b.call_count(), 1);
 }
@@ -828,12 +863,10 @@ async fn must_not_2_no_mid_stream_failover_after_first_text_delta() {
 #[tokio::test]
 async fn router_returns_200_on_pre_stream_failover_and_429_with_retry_after_when_exhausted() {
     let clock = ManualClock::new();
-    let a = Arc::new(MockBackend::new(vec![
-        Err(BackendError::UpstreamStatus {
-            status: 429,
-            body: "primary limited".to_owned(),
-        }),
-    ]));
+    let a = Arc::new(MockBackend::new(vec![Err(BackendError::UpstreamStatus {
+        status: 429,
+        body: "primary limited".to_owned(),
+    })]));
     let b = Arc::new(MockBackend::new(vec![
         MockBackend::ok_text("recovered-via-b"),
         Err(BackendError::UpstreamStatus {

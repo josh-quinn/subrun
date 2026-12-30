@@ -120,10 +120,7 @@ impl McpBridge {
         if !self.capture_grace.is_zero() {
             tokio::time::sleep(self.capture_grace).await;
         }
-        self.captured
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.captured.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// Drains and returns all captured tool calls in arrival order.
@@ -204,7 +201,11 @@ async fn handle_mcp_post(
         Err(err) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(jsonrpc_error(Value::Null, -32700, &format!("parse error: {err}"))),
+                Json(jsonrpc_error(
+                    Value::Null,
+                    -32700,
+                    &format!("parse error: {err}"),
+                )),
             )
                 .into_response();
         }
@@ -213,7 +214,11 @@ async fn handle_mcp_post(
     let Some(obj) = val.as_object() else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(jsonrpc_error(Value::Null, -32600, "invalid JSON-RPC request")),
+            Json(jsonrpc_error(
+                Value::Null,
+                -32600,
+                "invalid JSON-RPC request",
+            )),
         )
             .into_response();
     };
@@ -276,12 +281,8 @@ async fn handle_mcp_post(
                 return Json(jsonrpc_error(id, -32602, "missing tool name")).into_response();
             };
             if !state.tools.iter().any(|t| t.name == name) {
-                return Json(jsonrpc_error(
-                    id,
-                    -32602,
-                    &format!("unknown tool '{name}'"),
-                ))
-                .into_response();
+                return Json(jsonrpc_error(id, -32602, &format!("unknown tool '{name}'")))
+                    .into_response();
             }
             let arguments = match params.and_then(|p| p.get("arguments")) {
                 None | Some(Value::Null) => Value::Object(Map::new()),

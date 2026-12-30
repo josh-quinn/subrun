@@ -15,9 +15,7 @@ use uuid::Uuid;
 
 use crate::backend::Backend;
 use crate::bridge::xml::normalize_json_output;
-use crate::domain::{
-    BackendError, BackendId, CanonicalEvent, OutputFormat, ProviderProtocol,
-};
+use crate::domain::{BackendError, BackendId, CanonicalEvent, OutputFormat, ProviderProtocol};
 use crate::protocol::anthropic::{self, AnthropicStreamEncoder};
 use crate::protocol::openai::{self, OpenAiStreamEncoder};
 use crate::protocol::sse::{collect_non_streaming, event_stream_to_sse};
@@ -330,9 +328,7 @@ where
 
 fn backend_error_response(protocol: ProviderProtocol, err: BackendError) -> Response {
     let (status, err_type, retry_after_secs) = match &err {
-        BackendError::InvalidRequest(_) => {
-            (StatusCode::BAD_REQUEST, "invalid_request_error", None)
-        }
+        BackendError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, "invalid_request_error", None),
         BackendError::RateLimited { retry_after_secs } => (
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limit_error",

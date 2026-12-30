@@ -462,9 +462,8 @@ impl Backend for ClaudeCliBackend {
                                 Ok(AttemptOutcome::Completed { deferred_end, .. }) => {
                                     if let Some((usage, stop_reason)) = deferred_end {
                                         let _ = tx.send(Ok(CanonicalEvent::Usage(usage))).await;
-                                        let _ = tx
-                                            .send(Ok(CanonicalEvent::Done { stop_reason }))
-                                            .await;
+                                        let _ =
+                                            tx.send(Ok(CanonicalEvent::Done { stop_reason })).await;
                                     }
                                     return;
                                 }
@@ -514,9 +513,8 @@ impl Backend for ClaudeCliBackend {
                                 Ok(AttemptOutcome::Completed { deferred_end, .. }) => {
                                     if let Some((usage, stop_reason)) = deferred_end {
                                         let _ = tx.send(Ok(CanonicalEvent::Usage(usage))).await;
-                                        let _ = tx
-                                            .send(Ok(CanonicalEvent::Done { stop_reason }))
-                                            .await;
+                                        let _ =
+                                            tx.send(Ok(CanonicalEvent::Done { stop_reason })).await;
                                     }
                                     return;
                                 }
@@ -551,7 +549,10 @@ async fn run_claude_warm_turn(
     if matches!(req.output_format, OutputFormat::JsonObject)
         && let Some(guide) = build_json_output_prompt(&req.output_format)
     {
-        effective_req.system = Some(append_system_section(effective_req.system.as_deref(), &guide));
+        effective_req.system = Some(append_system_section(
+            effective_req.system.as_deref(),
+            &guide,
+        ));
     }
     if !effective_tools.is_empty() {
         let refs: Vec<&ToolDefinition> = effective_tools.iter().collect();
@@ -570,9 +571,7 @@ async fn run_claude_warm_turn(
         }
     }
 
-    let slot_alive = guard
-        .as_mut()
-        .is_some_and(|slot| slot.process.is_alive());
+    let slot_alive = guard.as_mut().is_some_and(|slot| slot.process.is_alive());
     if !slot_alive {
         *guard = None;
     }
@@ -595,8 +594,9 @@ async fn run_claude_warm_turn(
 
         match outcome {
             Ok(WarmTurnOutcome::Completed { assistant_text }) => {
-                let emitted_tool_calls =
-                    xml_parser.as_ref().is_some_and(|xp| xp.emitted_tool_calls() > 0);
+                let emitted_tool_calls = xml_parser
+                    .as_ref()
+                    .is_some_and(|xp| xp.emitted_tool_calls() > 0);
                 if !emitted_tool_calls {
                     slot.session_cache
                         .insert(req, &assistant_text, (), Instant::now());
@@ -608,9 +608,7 @@ async fn run_claude_warm_turn(
             Err(err) => {
                 // Drop the dead/errored warm child before checking retry eligibility.
                 drop(slot);
-                if *emitted_output
-                    || classify_rate_limit(&err, Duration::from_secs(60)).is_some()
-                {
+                if *emitted_output || classify_rate_limit(&err, Duration::from_secs(60)).is_some() {
                     let _ = tx.send(Err(err)).await;
                     return;
                 }
@@ -639,8 +637,9 @@ async fn run_claude_warm_turn(
     {
         Ok(WarmTurnOutcome::Completed { assistant_text }) => {
             let mut session_cache = SessionCache::new(1, DEFAULT_SESSION_TTL);
-            let emitted_tool_calls =
-                xml_parser.as_ref().is_some_and(|xp| xp.emitted_tool_calls() > 0);
+            let emitted_tool_calls = xml_parser
+                .as_ref()
+                .is_some_and(|xp| xp.emitted_tool_calls() > 0);
             if !emitted_tool_calls {
                 session_cache.insert(req, &assistant_text, (), Instant::now());
             }
@@ -668,8 +667,8 @@ async fn run_claude_attempt(
     emitted_output: &mut bool,
 ) -> Result<AttemptOutcome, BackendError> {
     let mut req = base_req.clone();
-    let defer_end = matches!(base_req.output_format, OutputFormat::JsonSchema { .. })
-        && use_json_schema_flag;
+    let defer_end =
+        matches!(base_req.output_format, OutputFormat::JsonSchema { .. }) && use_json_schema_flag;
 
     match &base_req.output_format {
         OutputFormat::Text => {}

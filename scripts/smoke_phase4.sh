@@ -115,8 +115,8 @@ wait_healthz() {
   local port="$1"
   local pid="$2"
   local stderr_log="$3"
-  local i
-  for i in $(seq 1 100); do
+  local _
+  for _ in $(seq 1 100); do
     if ! kill -0 "$pid" >/dev/null 2>&1; then
       echo "ERROR: subrun serve exited early before /healthz became ready" >&2
       cat "$stderr_log" >&2 || true

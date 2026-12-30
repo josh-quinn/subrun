@@ -9,13 +9,8 @@ pub const MAX_TOOL_CALL_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum XmlParserState {
-    Normal {
-        pending_prefix: String,
-    },
-    InToolCall {
-        body: String,
-        pending_close: String,
-    },
+    Normal { pending_prefix: String },
+    InToolCall { body: String, pending_close: String },
 }
 
 impl Default for XmlParserState {
@@ -136,9 +131,8 @@ fn flush_diverged_prefix(buf: &mut String, tag: &str, out: &mut String) {
 
 fn parse_tool_call_body(raw: &str, index: usize) -> Result<Vec<CanonicalEvent>, BackendError> {
     let trimmed = raw.trim();
-    let val: Value = serde_json::from_str(trimmed).map_err(|e| {
-        BackendError::Protocol(format!("malformed JSON inside <tool_call>: {e}"))
-    })?;
+    let val: Value = serde_json::from_str(trimmed)
+        .map_err(|e| BackendError::Protocol(format!("malformed JSON inside <tool_call>: {e}")))?;
     let obj = val.as_object().ok_or_else(|| {
         BackendError::Protocol("<tool_call> payload must be a JSON object".to_owned())
     })?;
@@ -233,7 +227,10 @@ pub fn build_xml_tool_prompt(tools: &[&ToolDefinition], choice: &ToolChoice) -> 
             .filter(|d| !d.trim().is_empty())
             .unwrap_or("No description.");
         let schema = serde_json::to_string(&tool.input_schema).unwrap_or_else(|_| "{}".to_owned());
-        out.push_str(&format!("- {}: {} | parameters: {}\n", tool.name, desc, schema));
+        out.push_str(&format!(
+            "- {}: {} | parameters: {}\n",
+            tool.name, desc, schema
+        ));
     }
 
     out.trim_end().to_owned()

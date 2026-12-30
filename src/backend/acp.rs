@@ -193,19 +193,14 @@ pub fn parse_acp_line(line: &str, active_prompt_id: Option<u64>) -> AcpLineActio
             .map(str::to_owned);
         let tool_name = params
             .and_then(|p| {
-                p.get("toolName")
-                    .or_else(|| p.get("name"))
-                    .or_else(|| {
-                        tool_call.and_then(|tc| {
-                            tc.get("toolName")
-                                .or_else(|| tc.get("name"))
-                                .or_else(|| {
-                                    tc.get("_meta").and_then(|m| {
-                                        m.get("toolName").or_else(|| m.get("tool"))
-                                    })
-                                })
+                p.get("toolName").or_else(|| p.get("name")).or_else(|| {
+                    tool_call.and_then(|tc| {
+                        tc.get("toolName").or_else(|| tc.get("name")).or_else(|| {
+                            tc.get("_meta")
+                                .and_then(|m| m.get("toolName").or_else(|| m.get("tool")))
                         })
                     })
+                })
             })
             .and_then(Value::as_str)
             .map(str::to_owned);
@@ -425,12 +420,10 @@ impl AcpProcess {
         } else {
             None
         };
-        let mut child = cmd
-            .spawn()
-            .map_err(|source| BackendError::SpawnFailed {
-                backend: config.backend,
-                source,
-            })?;
+        let mut child = cmd.spawn().map_err(|source| BackendError::SpawnFailed {
+            backend: config.backend,
+            source,
+        })?;
 
         let stdin = child.stdin.take().ok_or_else(|| {
             BackendError::Protocol(format!("{} missing stdin pipe", config.backend))
@@ -662,8 +655,7 @@ impl AcpProcess {
                             }
                             if matches!(
                                 ev,
-                                CanonicalEvent::TextDelta(_)
-                                    | CanonicalEvent::ToolCallStart { .. }
+                                CanonicalEvent::TextDelta(_) | CanonicalEvent::ToolCallStart { .. }
                             ) {
                                 *emitted_output = true;
                             }
@@ -955,8 +947,9 @@ async fn run_cached_acp_turn(
 
         match run_res {
             Ok(true) => {
-                let emitted_tool_calls =
-                    xml_parser.as_ref().is_some_and(|xp| xp.emitted_tool_calls() > 0);
+                let emitted_tool_calls = xml_parser
+                    .as_ref()
+                    .is_some_and(|xp| xp.emitted_tool_calls() > 0);
                 if !emitted_tool_calls {
                     session_cache.insert(&cmd.req, &assistant_text, matched.value, Instant::now());
                 }
@@ -973,8 +966,10 @@ async fn run_cached_acp_turn(
                     error = %err,
                     "warm ACP session failed pre-flush; retrying with fresh session"
                 );
-                if matches!(err, BackendError::Io(_) | BackendError::ProcessExited { .. })
-                    || !process.as_mut().is_some_and(AcpProcess::is_alive)
+                if matches!(
+                    err,
+                    BackendError::Io(_) | BackendError::ProcessExited { .. }
+                ) || !process.as_mut().is_some_and(AcpProcess::is_alive)
                 {
                     clear_worker(process, session_cache);
                 }
@@ -1005,8 +1000,9 @@ async fn run_cached_acp_turn(
         .await?;
 
     if keep_warm {
-        let emitted_tool_calls =
-            xml_parser.as_ref().is_some_and(|xp| xp.emitted_tool_calls() > 0);
+        let emitted_tool_calls = xml_parser
+            .as_ref()
+            .is_some_and(|xp| xp.emitted_tool_calls() > 0);
         if !emitted_tool_calls {
             session_cache.insert(&cmd.req, &assistant_text, session_id, Instant::now());
         }

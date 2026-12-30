@@ -231,8 +231,7 @@ fn xml_tool_prompt_and_json_prompt_respect_tool_choice_and_format() {
     assert!(required_prompt.contains("MUST emit at least one <tool_call>"));
     assert!(required_prompt.contains("Do NOT respond with prose alone"));
 
-    let forced_prompt =
-        build_xml_tool_prompt(&refs, &ToolChoice::Tool("get_weather".to_owned()));
+    let forced_prompt = build_xml_tool_prompt(&refs, &ToolChoice::Tool("get_weather".to_owned()));
     assert!(forced_prompt.contains("get_weather"));
     assert!(!forced_prompt.contains("add_numbers"));
     assert!(forced_prompt.contains("MUST emit a <tool_call>"));
@@ -512,10 +511,7 @@ async fn mcp_bridge_writes_isolated_claude_config_and_cleans_up_on_drop() {
     assert!(config_path.exists());
     let contents = std::fs::read_to_string(&config_path).unwrap();
     let parsed: Value = serde_json::from_str(&contents).unwrap();
-    assert_eq!(
-        parsed["mcpServers"][MCP_SERVER_NAME]["type"],
-        json!("http")
-    );
+    assert_eq!(parsed["mcpServers"][MCP_SERVER_NAME]["type"], json!("http"));
     assert_eq!(parsed["mcpServers"][MCP_SERVER_NAME]["url"], json!(url));
     assert_eq!(
         parsed["mcpServers"][MCP_SERVER_NAME]["headers"]["Authorization"],
@@ -571,7 +567,10 @@ fn tool_request(tool_choice: ToolChoice, output_format: OutputFormat) -> Canonic
     CanonicalRequest {
         model: "test-model".to_owned(),
         system: Some("Be helpful.".to_owned()),
-        messages: vec![CanonicalMessage::text(CanonicalRole::User, "What is the weather in Dublin?")],
+        messages: vec![CanonicalMessage::text(
+            CanonicalRole::User,
+            "What is the weather in Dublin?",
+        )],
         stream: true,
         max_tokens: Some(128),
         tools: sample_tools(),
@@ -603,10 +602,18 @@ fn claude_args_isolate_builtin_tools_order_prompt_first_and_gate_mcp_flags() {
     no_tools.tools.clear();
     let plain_args = build_claude_args(&no_tools, "hi", Some(cfg_path), &allowed);
     assert_eq!(&plain_args[..2], &["-p", "hi"]);
-    assert!(plain_args.windows(2).any(|w| w == ["--setting-sources", ""]));
+    assert!(
+        plain_args
+            .windows(2)
+            .any(|w| w == ["--setting-sources", ""])
+    );
     assert!(plain_args.windows(2).any(|w| w == ["--tools", ""]));
     assert!(plain_args.contains(&"--disable-slash-commands".to_owned()));
-    assert!(plain_args.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+    assert!(
+        plain_args
+            .windows(2)
+            .any(|w| w == ["--permission-mode", "dontAsk"])
+    );
     assert!(!plain_args.contains(&"--mcp-config".to_owned()));
     assert!(!plain_args.contains(&"--strict-mcp-config".to_owned()));
     assert!(!plain_args.contains(&"--allowedTools".to_owned()));
@@ -654,7 +661,11 @@ fn acp_configs_deny_builtin_tools_and_permission_parser_precedes_generic_id_resp
     let copilot = AcpConfig::copilot();
     assert!(copilot.args.contains(&"--acp".to_owned()));
     assert!(copilot.args.contains(&"--disable-builtin-mcps".to_owned()));
-    assert!(copilot.args.contains(&"--no-custom-instructions".to_owned()));
+    assert!(
+        copilot
+            .args
+            .contains(&"--no-custom-instructions".to_owned())
+    );
     assert!(copilot.args.contains(&"--disallow-temp-dir".to_owned()));
     for kind in ["shell", "write", "read", "url", "memory"] {
         assert!(
@@ -689,7 +700,11 @@ fn acp_configs_deny_builtin_tools_and_permission_parser_precedes_generic_id_resp
         agy.args
             .contains(&"--include-default-customizations=false".to_owned())
     );
-    assert!(!agy.args.iter().any(|a| a.contains("dangerously-skip-permissions")));
+    assert!(
+        !agy.args
+            .iter()
+            .any(|a| a.contains("dangerously-skip-permissions"))
+    );
     assert!(agy.env.is_empty());
     assert!(!agy.isolate_copilot_home);
 
@@ -740,7 +755,11 @@ fn acp_configs_deny_builtin_tools_and_permission_parser_precedes_generic_id_resp
         other => panic!("expected PermissionRequest before generic id match, got {other:?}"),
     }
 
-    assert!(!is_allowed_mcp_permission(false, Some(MCP_SERVER_NAME), None));
+    assert!(!is_allowed_mcp_permission(
+        false,
+        Some(MCP_SERVER_NAME),
+        None
+    ));
     assert!(is_allowed_mcp_permission(true, Some(MCP_SERVER_NAME), None));
     assert!(!is_allowed_mcp_permission(
         true,
@@ -878,7 +897,9 @@ time.sleep(2)
     .await
     .unwrap();
     assert!(
-        !events.iter().any(|e| matches!(e, CanonicalEvent::TextDelta(_))),
+        !events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::TextDelta(_))),
         "unexpected text emitted in MCP capture: {events:?}"
     );
     assert!(matches!(
@@ -1086,10 +1107,18 @@ for line in sys.stdin:
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let mut lines = logged.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let mut lines = logged
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
     let perms = lines.next().unwrap();
-    assert_eq!(perms["r1"], json!({ "outcome": "selected", "optionId": "deny" }));
-    assert_eq!(perms["r2"], json!({ "outcome": "selected", "optionId": "allow" }));
+    assert_eq!(
+        perms["r1"],
+        json!({ "outcome": "selected", "optionId": "deny" })
+    );
+    assert_eq!(
+        perms["r2"],
+        json!({ "outcome": "selected", "optionId": "allow" })
+    );
     let cancel = lines.next().unwrap();
     assert_eq!(cancel["cancel_method"], json!("session/cancel"));
 }
@@ -1156,7 +1185,10 @@ for line in sys.stdin:
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(removed, "isolated COPILOT_HOME {copilot_home} persisted after drop");
+    assert!(
+        removed,
+        "isolated COPILOT_HOME {copilot_home} persisted after drop"
+    );
 }
 
 #[test]

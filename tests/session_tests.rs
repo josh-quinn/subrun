@@ -66,9 +66,16 @@ fn session_cache_matches_extending_prefix_and_renders_exact_user_delta() {
         .expect("turn2 extends turn1");
     assert_eq!(matched.value, "sess-1");
     assert_eq!(matched.delta_start, 2);
-    assert_eq!(render_delta_prompt(&turn2.messages[matched.delta_start..]), "What word?");
+    assert_eq!(
+        render_delta_prompt(&turn2.messages[matched.delta_start..]),
+        "What word?"
+    );
     // Entry is removed while in flight so a forked caller cannot share it.
-    assert!(cache.take_match(&turn2, now + Duration::from_secs(5)).is_none());
+    assert!(
+        cache
+            .take_match(&turn2, now + Duration::from_secs(5))
+            .is_none()
+    );
     assert!(cache.is_empty());
 }
 
@@ -228,7 +235,12 @@ fn session_cache_enforces_lru_eviction_and_ttl_expiry() {
         .take_match(&r1_next, t0 + Duration::from_secs(2))
         .expect("r1 still cached");
     assert_eq!(m1.value, "s1");
-    cache.insert(&r1_next, "a1b", "s1".to_owned(), t0 + Duration::from_secs(2));
+    cache.insert(
+        &r1_next,
+        "a1b",
+        "s1".to_owned(),
+        t0 + Duration::from_secs(2),
+    );
 
     // Inserting r3 evicts r2 (oldest), keeping r1 and r3.
     cache.insert(&r3, "a3", "s3".to_owned(), t0 + Duration::from_secs(3));
@@ -239,7 +251,11 @@ fn session_cache_enforces_lru_eviction_and_ttl_expiry() {
         CanonicalMessage::text(CanonicalRole::Assistant, "a2"),
         CanonicalMessage::text(CanonicalRole::User, "two-again"),
     ]);
-    assert!(cache.take_match(&r2_next, t0 + Duration::from_secs(4)).is_none());
+    assert!(
+        cache
+            .take_match(&r2_next, t0 + Duration::from_secs(4))
+            .is_none()
+    );
 
     let r3_next = base_req(vec![
         CanonicalMessage::text(CanonicalRole::User, "three"),
@@ -383,7 +399,10 @@ async fn acp_backend_reuses_warm_session_on_delta_and_resets_on_edited_prefix() 
     let reply1 = drain_events(backend.complete(turn1).await.expect("turn1 spawn"))
         .await
         .expect("turn1 ok");
-    assert_eq!(reply1, "reply:System:\nYou are concise.\n\nUser:\nRemember COBALT");
+    assert_eq!(
+        reply1,
+        "reply:System:\nYou are concise.\n\nUser:\nRemember COBALT"
+    );
 
     let turn2 = base_req(vec![
         CanonicalMessage::text(CanonicalRole::User, "Remember COBALT"),
@@ -414,14 +433,23 @@ async fn acp_backend_reuses_warm_session_on_delta_and_resets_on_edited_prefix() 
         .iter()
         .filter(|e| e["event"] == "session/prompt")
         .collect();
-    assert_eq!(news.len(), 2, "turn2 must skip session/new, turn3 must allocate fresh session");
+    assert_eq!(
+        news.len(),
+        2,
+        "turn2 must skip session/new, turn3 must allocate fresh session"
+    );
     assert_eq!(prompts.len(), 3);
     assert_eq!(prompts[0]["sessionId"], news[0]["sessionId"]);
     assert_eq!(prompts[1]["sessionId"], news[0]["sessionId"]);
     assert_eq!(prompts[1]["text"], "What word?");
     assert_eq!(prompts[2]["sessionId"], news[1]["sessionId"]);
     assert_ne!(prompts[2]["sessionId"], prompts[0]["sessionId"]);
-    assert!(prompts[2]["text"].as_str().unwrap().contains("Remember AMBER"));
+    assert!(
+        prompts[2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Remember AMBER")
+    );
 }
 
 #[tokio::test]
@@ -481,7 +509,10 @@ async fn acp_backend_clears_cached_sessions_when_child_dies_and_retries_pre_flus
     fs::write(&fail_once_path, "1").expect("arm fail_once");
     let mut turn3_msgs = turn2.messages;
     turn3_msgs.push(CanonicalMessage::text(CanonicalRole::Assistant, &reply2));
-    turn3_msgs.push(CanonicalMessage::text(CanonicalRole::User, "after-stale-error"));
+    turn3_msgs.push(CanonicalMessage::text(
+        CanonicalRole::User,
+        "after-stale-error",
+    ));
     let turn3 = base_req(turn3_msgs);
     let reply3 = drain_events(backend.complete(turn3).await.expect("turn3"))
         .await
@@ -502,7 +533,12 @@ async fn acp_backend_clears_cached_sessions_when_child_dies_and_retries_pre_flus
     assert_eq!(prompts[2]["sessionId"], prompts[1]["sessionId"]);
     assert_eq!(prompts[2]["text"], "after-stale-error");
     assert_ne!(prompts[3]["sessionId"], prompts[2]["sessionId"]);
-    assert!(prompts[3]["text"].as_str().unwrap().contains("System:\nYou are concise."));
+    assert!(
+        prompts[3]["text"]
+            .as_str()
+            .unwrap()
+            .contains("System:\nYou are concise.")
+    );
 }
 
 fn fake_claude_script(log_path: &Path, pid_path: &Path, rate_limit_file: Option<&Path>) -> String {
@@ -648,7 +684,12 @@ async fn claude_cli_reuses_same_pid_across_extending_turns_and_respawns_on_misma
         entries[2]["pid"], entries[0]["pid"],
         "edited prefix must kill old PID and respawn"
     );
-    assert!(entries[2]["content"].as_str().unwrap().contains("Remember AMBER"));
+    assert!(
+        entries[2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Remember AMBER")
+    );
 }
 
 #[tokio::test]

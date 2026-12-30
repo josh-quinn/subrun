@@ -1,19 +1,19 @@
+use serde_json::json;
 use subrun::backend::acp::{AcpLineAction, parse_acp_line};
 use subrun::backend::claude_cli::ClaudeStreamParser;
 use subrun::backend::render_prompt;
 use subrun::backend::vscode_lm::parse_openai_sse_line;
-use serde_json::json;
 use subrun::domain::{
     BackendError, BlockKind, CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole,
     OutputFormat, StopReason, StreamPhase, StreamTransitionError, TargetHost, ToolCall, ToolChoice,
     Usage,
 };
-use subrun::protocol::ProtocolError;
 use subrun::hooks::{build_electron_args, spki_pin_sha256_base64, write_tier3_hooks};
 use subrun::launcher::{
     DEFAULT_VSCODE_LM_URL, ExecOptions, LauncherError, ServeOptions, build_child_env,
     build_configured_backend, build_tier3_env, resolve_vscode_lm_token,
 };
+use subrun::protocol::ProtocolError;
 use subrun::protocol::anthropic::{
     AnthropicStreamEncoder, encode_non_streaming_response as anthropic_non_streaming,
     parse_messages_request,
@@ -27,7 +27,10 @@ use subrun::proxy::mitm::{ConnectTarget, parse_connect_request_line};
 
 #[test]
 fn target_host_allowlist_accepts_known_ai_hosts_and_rejects_others() {
-    assert_eq!(TargetHost::parse("api.openai.com"), Some(TargetHost::OpenAi));
+    assert_eq!(
+        TargetHost::parse("api.openai.com"),
+        Some(TargetHost::OpenAi)
+    );
     assert_eq!(
         TargetHost::parse("API.OPENAI.COM:443"),
         Some(TargetHost::OpenAi)
@@ -50,7 +53,10 @@ fn target_host_allowlist_accepts_known_ai_hosts_and_rejects_others() {
 #[test]
 fn stream_phase_enforces_valid_transitions() {
     let mut phase = StreamPhase::Pending;
-    assert_eq!(phase.advance_block(), Err(StreamTransitionError::CannotAdvance(StreamPhase::Pending)));
+    assert_eq!(
+        phase.advance_block(),
+        Err(StreamTransitionError::CannotAdvance(StreamPhase::Pending))
+    );
     assert_eq!(phase.start_streaming(), Ok(0));
     assert_eq!(phase.active_block(), Some(0));
     assert_eq!(
@@ -63,7 +69,10 @@ fn stream_phase_enforces_valid_transitions() {
     assert_eq!(phase.advance_block(), Ok(1));
     assert_eq!(phase.close(), Ok(Some(1)));
     assert!(phase.is_closed());
-    assert_eq!(phase.ensure_streaming(), Err(StreamTransitionError::CannotEmitDelta(StreamPhase::Closed)));
+    assert_eq!(
+        phase.ensure_streaming(),
+        Err(StreamTransitionError::CannotEmitDelta(StreamPhase::Closed))
+    );
     assert_eq!(phase.close(), Err(StreamTransitionError::AlreadyClosed));
 
     let mut empty = StreamPhase::Pending;
@@ -93,10 +102,7 @@ fn stream_phase_enforces_multi_block_tool_transitions() {
         })
     );
     assert_eq!(phase.close_active_block(), Ok(0));
-    assert_eq!(
-        phase,
-        StreamPhase::BetweenBlocks { next_block_idx: 1 }
-    );
+    assert_eq!(phase, StreamPhase::BetweenBlocks { next_block_idx: 1 });
     assert_eq!(phase.start_tool_call_block(), Ok(1));
     assert_eq!(
         phase.ensure_text_block(),
@@ -304,7 +310,8 @@ fn acp_parser_ignores_pre_prompt_warnings_and_emits_active_deltas() {
 fn claude_parser_prefers_stream_events_falls_back_to_assistant_and_surfaces_errors() {
     let mut parser = ClaudeStreamParser::default();
     let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}"#;
-    let assistant_dup = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}"#;
+    let assistant_dup =
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}"#;
     let result = r#"{"type":"result","is_error":false,"usage":{"input_tokens":5,"output_tokens":2},"stop_reason":"end_turn"}"#;
 
     assert_eq!(
@@ -388,15 +395,31 @@ fn connect_parser_and_env_builder_and_prompt_renderer() {
         merged_bundle_path: "/tmp/subrun-ca-bundle.pem".into(),
     };
     let full = build_child_env(8787, 8788, &bundle, false);
-    assert!(full.iter().any(|(k, v)| k == "OPENAI_BASE_URL" && v == "http://127.0.0.1:8787/v1"));
-    assert!(full.iter().any(|(k, v)| k == "ANTHROPIC_BASE_URL" && v == "http://127.0.0.1:8787"));
-    assert!(full.iter().any(|(k, v)| k == "NODE_USE_ENV_PROXY" && v == "1"));
-    assert!(full.iter().any(|(k, v)| k == "NO_PROXY" && v == "127.0.0.1,localhost"));
+    assert!(
+        full.iter()
+            .any(|(k, v)| k == "OPENAI_BASE_URL" && v == "http://127.0.0.1:8787/v1")
+    );
+    assert!(
+        full.iter()
+            .any(|(k, v)| k == "ANTHROPIC_BASE_URL" && v == "http://127.0.0.1:8787")
+    );
+    assert!(
+        full.iter()
+            .any(|(k, v)| k == "NODE_USE_ENV_PROXY" && v == "1")
+    );
+    assert!(
+        full.iter()
+            .any(|(k, v)| k == "NO_PROXY" && v == "127.0.0.1,localhost")
+    );
 
     let mitm_only = build_child_env(8787, 8788, &bundle, true);
     assert!(!mitm_only.iter().any(|(k, _)| k == "OPENAI_BASE_URL"));
     assert!(!mitm_only.iter().any(|(k, _)| k == "ANTHROPIC_BASE_URL"));
-    assert!(mitm_only.iter().any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:8788"));
+    assert!(
+        mitm_only
+            .iter()
+            .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:8788")
+    );
 
     let single = CanonicalRequest {
         model: "gpt-4o".to_owned(),
@@ -1125,7 +1148,10 @@ fn ca_bundle_writes_public_certs_only_with_world_readable_permissions() {
     {
         use std::os::unix::fs::PermissionsExt;
         let dir_mode = std::fs::metadata(&ca_dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o755, "CA dir must be traversable by non-root container uids");
+        assert_eq!(
+            dir_mode, 0o755,
+            "CA dir must be traversable by non-root container uids"
+        );
         for path in [&bundle.ca_pem_path, &bundle.merged_bundle_path] {
             let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o644, "{} must be world-readable", path.display());
@@ -1271,15 +1297,8 @@ async fn cli_exposes_config_and_pool_and_build_configured_backend_enforces_prece
         .expect("run missing backend check");
     assert!(!missing.status.success());
 
-    let missing_err = build_configured_backend(
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        ToolBridgeMode::Auto,
-    );
+    let missing_err =
+        build_configured_backend(None, None, None, None, None, None, ToolBridgeMode::Auto);
     assert!(matches!(
         missing_err,
         Err(LauncherError::Config(ConfigError::MissingBackendOrPool))
@@ -1298,7 +1317,9 @@ async fn cli_exposes_config_and_pool_and_build_configured_backend_enforces_prece
     .expect("pool builds");
     assert_eq!(primary, BackendId::Claude);
     match pooled.as_ref() {
-        AnyBackend::Pool(p) => assert_eq!(p.member_ids(), vec![BackendId::Claude, BackendId::Copilot]),
+        AnyBackend::Pool(p) => {
+            assert_eq!(p.member_ids(), vec![BackendId::Claude, BackendId::Copilot])
+        }
         _ => panic!("expected AnyBackend::Pool"),
     }
 
@@ -1418,11 +1439,7 @@ async fn vscode_lm_token_cli_help_precedence_and_backend_wiring() {
         Some("env-tok".to_owned())
     );
     assert_eq!(
-        resolve_vscode_lm_token(
-            None,
-            Some(String::new()),
-            Some("cfg-tok".to_owned()),
-        ),
+        resolve_vscode_lm_token(None, Some(String::new()), Some("cfg-tok".to_owned()),),
         Some("cfg-tok".to_owned())
     );
     assert_eq!(

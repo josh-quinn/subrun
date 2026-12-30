@@ -237,8 +237,11 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
         opts.tool_bridge,
     )?;
     let diagnostics = Arc::new(TlsDiagnostics::default());
-    let router =
-        build_router_with_diagnostics(Arc::clone(&backend), primary_backend, Some(Arc::clone(&diagnostics)));
+    let router = build_router_with_diagnostics(
+        Arc::clone(&backend),
+        primary_backend,
+        Some(Arc::clone(&diagnostics)),
+    );
 
     let http_listener = TcpListener::bind("127.0.0.1:0").await?;
     let mitm_listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -347,8 +350,11 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         opts.tool_bridge,
     )?;
     let diagnostics = Arc::new(TlsDiagnostics::default());
-    let router =
-        build_router_with_diagnostics(Arc::clone(&backend), primary_backend, Some(Arc::clone(&diagnostics)));
+    let router = build_router_with_diagnostics(
+        Arc::clone(&backend),
+        primary_backend,
+        Some(Arc::clone(&diagnostics)),
+    );
 
     let http_listener = TcpListener::bind(&opts.bind).await?;
     let mitm_listener = TcpListener::bind(&opts.mitm_bind).await?;
@@ -479,7 +485,11 @@ fn print_serve_instructions(
     let merged = bundle.merged_bundle_path.display();
     let backend_desc = match backend {
         AnyBackend::Pool(pool) => {
-            let ids: Vec<&str> = pool.member_ids().into_iter().map(BackendId::as_str).collect();
+            let ids: Vec<&str> = pool
+                .member_ids()
+                .into_iter()
+                .map(BackendId::as_str)
+                .collect();
             format!("pool={}", ids.join(","))
         }
         _ => format!("backend={primary_backend}"),

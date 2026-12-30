@@ -67,11 +67,8 @@ async fn start_harness(transparent_config: TransparentConfig) -> TestHarness {
     let ca = Arc::new(CertificateAuthority::generate().unwrap());
     let diagnostics = Arc::new(TlsDiagnostics::default());
     let backend = Arc::new(MockBackend);
-    let router = build_router_with_diagnostics(
-        backend,
-        BackendId::Claude,
-        Some(Arc::clone(&diagnostics)),
-    );
+    let router =
+        build_router_with_diagnostics(backend, BackendId::Claude, Some(Arc::clone(&diagnostics)));
 
     let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mitm_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -221,7 +218,10 @@ async fn connect_mitm_records_untrusting_rustls_client_failure_on_healthz() {
 
     let server_name = ServerName::try_from("api.openai.com".to_owned()).unwrap();
     let tls_err = untrusting_tls_connector().connect(server_name, tcp).await;
-    assert!(tls_err.is_err(), "expected empty RootCertStore handshake to fail");
+    assert!(
+        tls_err.is_err(),
+        "expected empty RootCertStore handshake to fail"
+    );
 
     let health = poll_healthz_until_failures(&client, harness.http_port, 1).await;
     assert_eq!(health["status"], "ok");
@@ -239,9 +239,7 @@ async fn connect_mitm_records_untrusting_rustls_client_failure_on_healthz() {
 
     let remediation = event["remediation"].as_str().unwrap();
     assert!(remediation.contains("subrun-ca.pem"));
-    assert!(
-        remediation.contains("OPENAI_BASE_URL") || remediation.contains("ANTHROPIC_BASE_URL")
-    );
+    assert!(remediation.contains("OPENAI_BASE_URL") || remediation.contains("ANTHROPIC_BASE_URL"));
     assert!(remediation.contains("rustls-tls-webpki-roots"));
 
     let _ = harness.shutdown.send(true);
@@ -257,7 +255,10 @@ async fn transparent_sni_records_untrusting_rustls_client_failure_on_healthz() {
         .unwrap();
     let server_name = ServerName::try_from("api.anthropic.com".to_owned()).unwrap();
     let tls_err = untrusting_tls_connector().connect(server_name, tcp).await;
-    assert!(tls_err.is_err(), "expected empty RootCertStore handshake to fail");
+    assert!(
+        tls_err.is_err(),
+        "expected empty RootCertStore handshake to fail"
+    );
 
     let health = poll_healthz_until_failures(&client, harness.http_port, 1).await;
     assert_eq!(health["status"], "ok");
@@ -283,7 +284,10 @@ async fn ring_buffer_bounds_recent_at_32_and_excludes_all_canary_secrets() {
 
     // Send a request carrying canary secrets and ensure they never leak into diagnostics.
     let resp = client
-        .post(format!("http://127.0.0.1:{}/v1/chat/completions", harness.http_port))
+        .post(format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            harness.http_port
+        ))
         .bearer_auth("sk-canary-secret-123")
         .header("x-api-key", "sk-canary-secret-123")
         .json(&json!({
@@ -296,7 +300,11 @@ async fn ring_buffer_bounds_recent_at_32_and_excludes_all_canary_secrets() {
         .unwrap();
     assert!(resp.status().is_success());
 
-    let hosts = [TargetHost::OpenAi, TargetHost::Anthropic, TargetHost::Gemini];
+    let hosts = [
+        TargetHost::OpenAi,
+        TargetHost::Anthropic,
+        TargetHost::Gemini,
+    ];
     for idx in 0..40usize {
         let host = hosts[idx % hosts.len()];
         let err = if idx == 39 {
@@ -324,8 +332,14 @@ async fn ring_buffer_bounds_recent_at_32_and_excludes_all_canary_secrets() {
     let snap_json = serde_json::to_string(&harness.diagnostics.snapshot()).unwrap();
 
     for canary in ["sk-canary-secret-123", "prompt-canary-xyz", "PRIVATE KEY"] {
-        assert!(!raw_health.contains(canary), "canary leaked in /healthz: {canary}");
-        assert!(!snap_json.contains(canary), "canary leaked in snapshot: {canary}");
+        assert!(
+            !raw_health.contains(canary),
+            "canary leaked in /healthz: {canary}"
+        );
+        assert!(
+            !snap_json.contains(canary),
+            "canary leaked in snapshot: {canary}"
+        );
     }
 
     let health: Value = serde_json::from_str(&raw_health).unwrap();
@@ -423,8 +437,14 @@ async fn handshake_eof_records_category_and_non_ai_passthrough_stays_silent() {
     let after = poll_healthz_until_failures(&client, harness.http_port, 1).await;
     assert_eq!(after["tls_diagnostics"]["total_failures"], 1);
     assert_eq!(after["tls_diagnostics"]["by_category"]["handshake_eof"], 1);
-    assert_eq!(after["tls_diagnostics"]["recent"][0]["host"], "api.openai.com");
-    assert_eq!(after["tls_diagnostics"]["recent"][0]["category"], "handshake_eof");
+    assert_eq!(
+        after["tls_diagnostics"]["recent"][0]["host"],
+        "api.openai.com"
+    );
+    assert_eq!(
+        after["tls_diagnostics"]["recent"][0]["category"],
+        "handshake_eof"
+    );
 
     let _ = harness.shutdown.send(true);
 }

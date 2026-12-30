@@ -68,10 +68,8 @@ impl PrefixHasher {
 fn canonicalize_json(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
-            let sorted: BTreeMap<&String, Value> = map
-                .iter()
-                .map(|(k, v)| (k, canonicalize_json(v)))
-                .collect();
+            let sorted: BTreeMap<&String, Value> =
+                map.iter().map(|(k, v)| (k, canonicalize_json(v))).collect();
             let mut out = Map::with_capacity(sorted.len());
             for (k, v) in sorted {
                 out.insert(k.clone(), v);
@@ -214,7 +212,11 @@ impl<V> SessionCache<V> {
         }
     }
 
-    pub fn take_match(&mut self, req: &CanonicalRequest, now: Instant) -> Option<MatchedSession<V>> {
+    pub fn take_match(
+        &mut self,
+        req: &CanonicalRequest,
+        now: Instant,
+    ) -> Option<MatchedSession<V>> {
         self.prune_expired(now);
         if req.messages.len() <= 1 || self.entries.is_empty() {
             return None;

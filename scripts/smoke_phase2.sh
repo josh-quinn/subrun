@@ -163,6 +163,7 @@ assert "subrun-node-hook.cjs" not in node_opts, f"unexpected node hook in NODE_O
 print("tier3_opt_out=ok")
 '
 
+# shellcheck disable=SC2016
 run_check tier3 "Node preload preserves NODE_OPTIONS and sets sentinel symbol" \
   env NODE_OPTIONS="--max-old-space-size=256" \
   "$SUBRUN_BIN" exec --backend "$primary_backend" --mitm-only -- node -e '
@@ -206,6 +207,7 @@ print("electron_flags=ok spki_len=44")
 echo "==> Step 4: Kali container transparent interception checks (kalilinux/kali-rolling:latest)"
 # Poison OPENAI_BASE_URL and HTTPS_PROXY to prove Go (Proxy: nil) and Rust (no_proxy())
 # rely strictly on transparent port-443 iptables DNAT interception.
+# shellcheck disable=SC2016
 kali_verify_script='
 set -eu
 check_dummy() {

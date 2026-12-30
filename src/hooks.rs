@@ -49,7 +49,10 @@ pub struct HookArtifacts {
 /// Writes ephemeral Node.js preload and Python `sitecustomize.py` Tier 3 hook files.
 ///
 /// The Python hook lives in a dedicated subdirectory so `PYTHONPATH` never exposes CA PEM files.
-pub fn write_tier3_hooks(base_dir: &Path, ca_bundle_path: &Path) -> Result<HookArtifacts, HookError> {
+pub fn write_tier3_hooks(
+    base_dir: &Path,
+    ca_bundle_path: &Path,
+) -> Result<HookArtifacts, HookError> {
     fs::create_dir_all(base_dir)?;
 
     let node_hook_path = base_dir.join(NODE_HOOK_FILENAME);
@@ -165,8 +168,16 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
         let triple = (b0 << 16) | (b1 << 8) | b2;
 
         out.push(BASE64_ALPHABET[((triple >> 18) & 0x3f) as usize] as char);
@@ -187,7 +198,11 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 }
 
 /// Builds Chromium/Electron proxy and SPKI pin flags in deterministic order, skipping duplicates.
-pub fn build_electron_args(mitm_port: u16, spki_pin: &str, existing_args: &[String]) -> Vec<String> {
+pub fn build_electron_args(
+    mitm_port: u16,
+    spki_pin: &str,
+    existing_args: &[String],
+) -> Vec<String> {
     let candidates = [
         (
             "--proxy-server=",

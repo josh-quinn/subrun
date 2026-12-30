@@ -19,7 +19,9 @@ use subrun::bridge_transport::{
     BridgeTarget, BridgeTransportError, UnixTarget, bind_unix_listener_checked,
     serve_bridge_listen, serve_unix_listener,
 };
-use subrun::domain::{BackendError, BackendId, CanonicalEvent, CanonicalRequest, StopReason, Usage};
+use subrun::domain::{
+    BackendError, BackendId, CanonicalEvent, CanonicalRequest, StopReason, Usage,
+};
 use subrun::proxy::ca::CertificateAuthority;
 use subrun::proxy::mitm::serve_mitm;
 use subrun::proxy::router::build_router;
@@ -134,7 +136,10 @@ fn wait_for_stderr_line(
             Err(_) => break,
         }
     }
-    panic!("timed out waiting for stderr containing {needle:?}; saw:\n{}", seen.join("\n"));
+    panic!(
+        "timed out waiting for stderr containing {needle:?}; saw:\n{}",
+        seen.join("\n")
+    );
 }
 
 #[tokio::test]
@@ -143,7 +148,15 @@ async fn cli_validation_rejects_invalid_modes_bounds_and_preserves_flag_order() 
     let sock = td.path().join("bad.sock");
 
     for args in [
-        vec!["bridge-listen", "--bind", "127.0.0.1:0", "--exec", "true", "--max-connections", "0"],
+        vec![
+            "bridge-listen",
+            "--bind",
+            "127.0.0.1:0",
+            "--exec",
+            "true",
+            "--max-connections",
+            "0",
+        ],
         vec!["bridge-listen", "--bind", "127.0.0.1:0"],
         vec![
             "bridge-listen",
@@ -322,7 +335,10 @@ fn serve_unix_bind_applies_0600_mode_and_cleans_socket_on_sigterm() {
         if let Some(status) = child.try_wait().expect("try_wait") {
             break status;
         }
-        assert!(Instant::now() < deadline, "subrun serve did not exit on SIGTERM");
+        assert!(
+            Instant::now() < deadline,
+            "subrun serve did not exit on SIGTERM"
+        );
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "subrun serve exited with {status}");
@@ -594,9 +610,12 @@ async fn end_to_end_streaming_tls_mitm_over_stdio_and_unix_and_http_healthz() {
 
 #[tokio::test]
 async fn bridge_stdio_exits_promptly_on_upstream_first_eof_and_releases_permit() {
-    let raw_response = b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope";
+    let raw_response =
+        b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope";
 
-    let upstream = TcpListener::bind("127.0.0.1:0").await.expect("bind upstream");
+    let upstream = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind upstream");
     let upstream_addr = upstream.local_addr().expect("upstream addr");
     let upstream_task = tokio::spawn(async move {
         for _ in 0..3 {

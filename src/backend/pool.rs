@@ -203,7 +203,8 @@ impl SlidingWindow {
         for bucket in &self.buckets {
             reqs = reqs.saturating_sub(bucket.requests);
             toks = toks.saturating_sub(bucket.tokens);
-            if !is_quota_shed(reqs, limit.limit_requests) && !is_quota_shed(toks, limit.limit_tokens)
+            if !is_quota_shed(reqs, limit.limit_requests)
+                && !is_quota_shed(toks, limit.limit_tokens)
             {
                 let expiry = bucket.last_ts_secs.saturating_add(self.window_secs);
                 return Some(expiry.saturating_sub(now_secs).max(1));
@@ -368,14 +369,12 @@ impl PoolState {
                 .get(&id)
                 .and_then(|until| until.checked_duration_since(now))
                 .map(ceil_duration_secs);
-            let quota_wait = quotas
-                .get(&id)
-                .and_then(|cfg| {
-                    self.windows
-                        .entry(id)
-                        .or_default()
-                        .secs_until_below_shed(now_secs, cfg)
-                });
+            let quota_wait = quotas.get(&id).and_then(|cfg| {
+                self.windows
+                    .entry(id)
+                    .or_default()
+                    .secs_until_below_shed(now_secs, cfg)
+            });
             let backend_wait = match (cool_wait, quota_wait) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (Some(a), None) => Some(a),
@@ -445,7 +444,8 @@ impl<B> PooledBackend<B> {
         let mut state = self.state.lock().expect("pool state lock poisoned");
         state.evict_expired(now);
 
-        let sticky_backend = sticky_key.and_then(|key| state.sticky.get(&key).map(|e| e.backend_id));
+        let sticky_backend =
+            sticky_key.and_then(|key| state.sticky.get(&key).map(|e| e.backend_id));
         let mut indices = Vec::with_capacity(self.members.len());
 
         for candidate_id in [preferred, sticky_backend].into_iter().flatten() {
@@ -767,7 +767,10 @@ mod tests {
             PoolConfig::default(),
         );
 
-        let mut rx = pool.complete(sample_req("claude-sonnet-4-5")).await.unwrap();
+        let mut rx = pool
+            .complete(sample_req("claude-sonnet-4-5"))
+            .await
+            .unwrap();
         assert_eq!(
             rx.recv().await.unwrap().unwrap(),
             CanonicalEvent::TextDelta("from-b".to_owned())
@@ -794,7 +797,10 @@ mod tests {
             PoolConfig::default(),
         );
 
-        let mut rx2 = pool2.complete(sample_req("claude-sonnet-4-5")).await.unwrap();
+        let mut rx2 = pool2
+            .complete(sample_req("claude-sonnet-4-5"))
+            .await
+            .unwrap();
         assert_eq!(
             rx2.recv().await.unwrap().unwrap(),
             CanonicalEvent::TextDelta("partial".to_owned())

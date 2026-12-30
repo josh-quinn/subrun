@@ -132,7 +132,8 @@ pub async fn serve_transparent(
     router: Router,
     shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    serve_transparent_with_config(listener, ca, router, shutdown, TransparentConfig::default()).await
+    serve_transparent_with_config(listener, ca, router, shutdown, TransparentConfig::default())
+        .await
 }
 
 /// Serves direct port-443-style TLS connections with default config and shared TLS diagnostics.
@@ -318,9 +319,7 @@ async fn resolve_passthrough_target(
     } else if let Ok(ip) = sni.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, config.passthrough_port)]
     } else {
-        lookup_host((sni, config.passthrough_port))
-            .await?
-            .collect()
+        lookup_host((sni, config.passthrough_port)).await?.collect()
     };
 
     if candidates.is_empty() {

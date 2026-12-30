@@ -15,7 +15,11 @@ use subrun::domain::{BackendId, ToolBridgeMode};
 use subrun::launcher::{ExecOptions, ServeOptions, run_exec, run_serve};
 
 #[derive(Debug, Parser)]
-#[command(name = "subrun", version, about = "Zero-fork AI subscription proxy runner")]
+#[command(
+    name = "subrun",
+    version,
+    about = "Zero-fork AI subscription proxy runner"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,

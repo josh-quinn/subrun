@@ -30,14 +30,8 @@ const PROTECTED_API_KEYS: &[&str] = &[
     "GOOGLE_API_KEY",
 ];
 
-const SENSITIVE_HOME_SUBDIRS: &[&str] = &[
-    ".claude",
-    ".copilot",
-    ".gemini",
-    ".aws",
-    ".ssh",
-    ".config",
-];
+const SENSITIVE_HOME_SUBDIRS: &[&str] =
+    &[".claude", ".copilot", ".gemini", ".aws", ".ssh", ".config"];
 
 const VALUE_TAKING_LONG_FLAGS: &[&str] = &[
     "--env",
@@ -391,7 +385,8 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
         opts.tool_bridge,
     )?;
     let diagnostics = Arc::new(TlsDiagnostics::default());
-    let router = build_router_with_diagnostics(backend, primary_backend, Some(Arc::clone(&diagnostics)));
+    let router =
+        build_router_with_diagnostics(backend, primary_backend, Some(Arc::clone(&diagnostics)));
 
     let bind_host = opts.bind_host.as_str();
     let http_listener = TcpListener::bind((bind_host, 0)).await?;
@@ -439,7 +434,8 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
         Some(generated_target_name.clone())
     };
 
-    let sidecar_args = build_sidecar_docker_args(&sidecar_name, &opts.sidecar_image, transparent_port);
+    let sidecar_args =
+        build_sidecar_docker_args(&sidecar_name, &opts.sidecar_image, transparent_port);
     let sidecar_out = Command::new("docker").args(&sidecar_args).output().await?;
     if !sidecar_out.status.success() {
         let stderr = String::from_utf8_lossy(&sidecar_out.stderr);
@@ -693,7 +689,11 @@ fn validate_mount_source(raw_source: &str, home_dir: Option<&Path>) -> Result<()
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             if let Some(home) = home_dir {
                 let expanded = format!("{}/{rest}", home.to_string_lossy());
-                return validate_abs_mount_path(&normalize_lexical_abs(&expanded), raw_source, home_dir);
+                return validate_abs_mount_path(
+                    &normalize_lexical_abs(&expanded),
+                    raw_source,
+                    home_dir,
+                );
             }
             let first = rest.split('/').next().unwrap_or("");
             if SENSITIVE_HOME_SUBDIRS.contains(&first) {

@@ -142,7 +142,9 @@ fn parse_openai_tools(raw_tools: Option<Vec<Value>>) -> Result<Vec<ToolDefinitio
             .get("function")
             .and_then(Value::as_object)
             .ok_or_else(|| {
-                ProtocolError::InvalidRequest("OpenAI tool entry missing function object".to_owned())
+                ProtocolError::InvalidRequest(
+                    "OpenAI tool entry missing function object".to_owned(),
+                )
             })?;
         let name = function
             .get("name")
@@ -254,9 +256,7 @@ fn parse_openai_assistant_tool_calls(raw: Option<&Value>) -> Result<Vec<ToolCall
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| {
-                ProtocolError::InvalidRequest(
-                    "assistant tool_call missing non-empty id".to_owned(),
-                )
+                ProtocolError::InvalidRequest("assistant tool_call missing non-empty id".to_owned())
             })?
             .to_owned();
         if let Some(kind) = obj.get("type").and_then(Value::as_str)
@@ -598,7 +598,10 @@ impl SseEncoder for OpenAiStreamEncoder {
         Vec::new()
     }
 
-    fn encode_frame(&mut self, event: CanonicalEvent) -> Result<Vec<String>, StreamTransitionError> {
+    fn encode_frame(
+        &mut self,
+        event: CanonicalEvent,
+    ) -> Result<Vec<String>, StreamTransitionError> {
         self.encode_event(event)
     }
 

@@ -75,17 +75,29 @@ fn sidecar_docker_args_scope_net_admin_and_dnat_cleanly() {
 #[test]
 fn target_docker_args_isolate_netns_ca_mounts_keys_and_name() {
     let bundle = sample_bundle();
-    let user_args = args(&["--rm", "-e", "FOO=bar", "kalilinux/kali-rolling:latest", "id"]);
-    let argv = build_target_docker_args("subrun-net-abc", "subrun-target-xyz", &bundle, 45124, &user_args);
+    let user_args = args(&[
+        "--rm",
+        "-e",
+        "FOO=bar",
+        "kalilinux/kali-rolling:latest",
+        "id",
+    ]);
+    let argv = build_target_docker_args(
+        "subrun-net-abc",
+        "subrun-target-xyz",
+        &bundle,
+        45124,
+        &user_args,
+    );
 
     assert_eq!(argv[0], "run");
     assert!(argv.contains(&"--network=container:subrun-net-abc".to_owned()));
     assert!(argv.contains(&"--name".to_owned()));
     assert!(argv.contains(&"subrun-target-xyz".to_owned()));
     assert!(argv.contains(&"/tmp/subrun-test/ca/subrun-ca.pem:/etc/subrun-ca.pem:ro".to_owned()));
-    assert!(
-        argv.contains(&"/tmp/subrun-test/ca/subrun-ca-bundle.pem:/etc/subrun-ca-bundle.pem:ro".to_owned())
-    );
+    assert!(argv.contains(
+        &"/tmp/subrun-test/ca/subrun-ca-bundle.pem:/etc/subrun-ca-bundle.pem:ro".to_owned()
+    ));
     assert!(
         argv.contains(
             &"/tmp/subrun-test/ca/subrun-ca-bundle.pem:/etc/ssl/certs/ca-certificates.crt:ro"
@@ -113,15 +125,32 @@ fn target_docker_args_isolate_netns_ca_mounts_keys_and_name() {
     }
 
     // Preserves user-supplied --name (both separate and `=` forms).
-    let named_args = args(&["--rm", "--name", "my-artex", "artex:local", "-addr", ":8787"]);
-    let named_argv =
-        build_target_docker_args("subrun-net-abc", "subrun-target-xyz", &bundle, 45124, &named_args);
+    let named_args = args(&[
+        "--rm",
+        "--name",
+        "my-artex",
+        "artex:local",
+        "-addr",
+        ":8787",
+    ]);
+    let named_argv = build_target_docker_args(
+        "subrun-net-abc",
+        "subrun-target-xyz",
+        &bundle,
+        45124,
+        &named_args,
+    );
     assert!(!named_argv.contains(&"subrun-target-xyz".to_owned()));
     assert!(named_argv.contains(&"my-artex".to_owned()));
 
     let eq_named = args(&["--rm", "--name=my-artex", "artex:local"]);
-    let eq_argv =
-        build_target_docker_args("subrun-net-abc", "subrun-target-xyz", &bundle, 45124, &eq_named);
+    let eq_argv = build_target_docker_args(
+        "subrun-net-abc",
+        "subrun-target-xyz",
+        &bundle,
+        45124,
+        &eq_named,
+    );
     assert!(!eq_argv.contains(&"subrun-target-xyz".to_owned()));
 }
 
@@ -140,29 +169,33 @@ fn validate_target_docker_args_rejects_pre_image_bypasses_and_allows_post_image_
     ));
 
     // Safe container args after the image (or after `--`) must NOT be misclassified.
-    assert!(validate_target_docker_args(
-        &args(&[
-            "--rm",
-            "-e",
-            &format!("OPENAI_API_KEY={DUMMY_API_KEY}"),
-            "-v",
-            "/tmp/workspace:/workspace:ro",
-            "-v",
-            "/Users/alice/projects/demo:/demo",
-            "kalilinux/kali-rolling:latest",
-            "sh",
-            "-c",
-            "echo -e OPENAI_API_KEY --privileged --network=host --name fake",
-        ]),
-        Some(home),
-    )
-    .is_ok());
+    assert!(
+        validate_target_docker_args(
+            &args(&[
+                "--rm",
+                "-e",
+                &format!("OPENAI_API_KEY={DUMMY_API_KEY}"),
+                "-v",
+                "/tmp/workspace:/workspace:ro",
+                "-v",
+                "/Users/alice/projects/demo:/demo",
+                "kalilinux/kali-rolling:latest",
+                "sh",
+                "-c",
+                "echo -e OPENAI_API_KEY --privileged --network=host --name fake",
+            ]),
+            Some(home),
+        )
+        .is_ok()
+    );
 
-    assert!(validate_target_docker_args(
-        &args(&["--rm", "--", "artex:local", "--privileged"]),
-        Some(home),
-    )
-    .is_ok());
+    assert!(
+        validate_target_docker_args(
+            &args(&["--rm", "--", "artex:local", "--privileged"]),
+            Some(home),
+        )
+        .is_ok()
+    );
 
     // Bare -e / --env and non-dummy KEY=val overrides for all 4 protected keys.
     for key in [

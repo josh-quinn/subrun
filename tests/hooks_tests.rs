@@ -51,7 +51,10 @@ fn merge_node_options_handles_empty_existing_spaces_and_idempotency() {
         spaced_merged,
         "--enable-source-maps --require \"/tmp/my hooks/subrun-node-hook.cjs\""
     );
-    assert_eq!(merge_node_options(Some(&spaced_merged), spaced), spaced_merged);
+    assert_eq!(
+        merge_node_options(Some(&spaced_merged), spaced),
+        spaced_merged
+    );
 }
 
 #[test]
@@ -59,7 +62,10 @@ fn merge_pythonpath_handles_empty_colons_existing_and_idempotency() {
     let hook_dir = Path::new("/tmp/subrun/py_hooks");
     assert_eq!(merge_pythonpath(None, hook_dir), "/tmp/subrun/py_hooks");
     assert_eq!(merge_pythonpath(Some(""), hook_dir), "/tmp/subrun/py_hooks");
-    assert_eq!(merge_pythonpath(Some(":::"), hook_dir), "/tmp/subrun/py_hooks");
+    assert_eq!(
+        merge_pythonpath(Some(":::"), hook_dir),
+        "/tmp/subrun/py_hooks"
+    );
     assert_eq!(
         merge_pythonpath(Some("/opt/a:/opt/b"), hook_dir),
         "/tmp/subrun/py_hooks:/opt/a:/opt/b"
@@ -178,7 +184,10 @@ fn sha256_base64_and_spki_pin_match_standard_vectors_and_openssl() {
         let gemini_pin = spki_pin_sha256_base64(&gemini_leaf).expect("gemini leaf pin");
         assert_eq!(openai_pin, anthropic_pin);
         assert_eq!(openai_pin, gemini_pin);
-        assert_ne!(openai_pin, rust_pin, "leaf key must stay distinct from CA key");
+        assert_ne!(
+            openai_pin, rust_pin,
+            "leaf key must stay distinct from CA key"
+        );
     }
 }
 
@@ -292,7 +301,10 @@ fn generated_python_and_node_hooks_parse_and_behave_safely() {
         "chained sitecustomize check failed: {}",
         String::from_utf8_lossy(&chain_out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&chain_out.stdout).trim(), merged_str);
+    assert_eq!(
+        String::from_utf8_lossy(&chain_out.stdout).trim(),
+        merged_str
+    );
 
     // Check Node syntax and symbol flag installation when `node` is present.
     if Command::new("node").arg("--version").output().is_ok() {

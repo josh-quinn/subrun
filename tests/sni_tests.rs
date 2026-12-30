@@ -170,7 +170,11 @@ fn rejects_malformed_frames_oversized_payloads_and_invalid_hostnames() {
     ));
 
     // Truncated inner body inside a syntactically complete TLS record.
-    let truncated = build_record(0x03, 0x03, &[0x01, 0x00, 0x00, 0x05, 0x03, 0x03, 0x00, 0x00, 0x00]);
+    let truncated = build_record(
+        0x03,
+        0x03,
+        &[0x01, 0x00, 0x00, 0x05, 0x03, 0x03, 0x00, 0x00, 0x00],
+    );
     assert!(matches!(
         parse_client_hello_sni(&truncated),
         SniParseResult::Malformed(_)

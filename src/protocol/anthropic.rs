@@ -234,10 +234,7 @@ fn parse_anthropic_output_config(raw: Option<&Value>) -> Result<OutputFormat, Pr
     }
 }
 
-fn parse_user_message(
-    value: &Value,
-    out: &mut Vec<CanonicalMessage>,
-) -> Result<(), ProtocolError> {
+fn parse_user_message(value: &Value, out: &mut Vec<CanonicalMessage>) -> Result<(), ProtocolError> {
     match value {
         Value::Null => {
             out.push(CanonicalMessage::text(CanonicalRole::User, String::new()));
@@ -573,11 +570,7 @@ impl AnthropicStreamEncoder {
                 }
                 Ok(out)
             }
-            CanonicalEvent::ToolCallStart {
-                index: _,
-                id,
-                name,
-            } => {
+            CanonicalEvent::ToolCallStart { index: _, id, name } => {
                 let mut out = Vec::with_capacity(2);
                 if self.phase.is_streaming() {
                     let closed_idx = self.phase.close_active_block()?;

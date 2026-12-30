@@ -23,8 +23,9 @@ pub trait Backend: Send + Sync {
     fn complete(
         &self,
         req: CanonicalRequest,
-    ) -> impl Future<Output = Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError>>
-    + Send;
+    ) -> impl Future<
+        Output = Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError>,
+    > + Send;
 
     /// Optional configured model aliases advertised on `GET /v1/models`.
     fn model_aliases(&self) -> Option<&BTreeMap<String, ModelAliasTarget>> {
@@ -78,8 +79,9 @@ impl Backend for AnyBackend {
     fn complete(
         &self,
         req: CanonicalRequest,
-    ) -> impl Future<Output = Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError>>
-    + Send {
+    ) -> impl Future<
+        Output = Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError>,
+    > + Send {
         Box::pin(async move {
             match self {
                 Self::Claude(b) => b.complete(req).await,
@@ -132,7 +134,10 @@ pub fn render_prompt_with_system(req: &CanonicalRequest, include_system: bool) -
         }
         for tc in &msg.tool_calls {
             let args = serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".to_owned());
-            parts.push(format!("[Tool call id={} name={}] {}", tc.id, tc.name, args));
+            parts.push(format!(
+                "[Tool call id={} name={}] {}",
+                tc.id, tc.name, args
+            ));
         }
         if let Some(tr) = &msg.tool_result {
             let err_flag = if tr.is_error { " error=true" } else { "" };
