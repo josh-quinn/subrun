@@ -1,33 +1,12 @@
 {
   "contract": "1.0.0",
   "flavor": "core",
-  "milestone": "v0.1",
-  "phases": [
-    {
-      "number": "1",
-      "name": "Agentic Tool Calling & CLI Target Verification",
-      "status": "complete"
-    },
-    {
-      "number": "2",
-      "name": "Container & Detonation Interception (Docker / OrbStack / Kali)",
-      "status": "complete"
-    },
-    {
-      "number": "3",
-      "name": "Multi-Subscription Pooling, Warm Sessions & VS Code Bridge",
-      "status": "complete"
-    },
-    {
-      "number": "4",
-      "name": "Qubes OS ProxyVM & Detonation VM Boundary",
-      "status": "complete"
-    }
-  ],
+  "milestone": "v2.0",
+  "phases": [],
   "next": {
-    "command": "/gsd-new-milestone",
-    "label": "Start a new milestone",
-    "reason": "All phases complete — start a new milestone"
+    "command": "/gsd-discuss-phase",
+    "label": "Discuss the first phase",
+    "reason": "Project initialized — plan your first phase"
   },
-  "updated_at": "2026-12-30T01:01:07.511Z"
+  "updated_at": "2026-12-30T02:58:03.145Z"
 }
