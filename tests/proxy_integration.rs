@@ -337,6 +337,77 @@ async fn tier2_connect_rejects_loopback_and_private_ssrf_by_default() {
     let _ = shutdown.send(true);
 }
 
+#[tokio::test]
+async fn electron_origin_cors_allows_desktop_schemes_and_blocks_web_origins() {
+    let backend = Arc::new(MockBackend::default());
+    let (http_port, _mitm_port, _td, _ca, shutdown) = start_proxy(backend).await;
+    let client = Client::builder().no_proxy().build().unwrap();
+
+    // Preflight from vscode-file:// succeeds with echoed ACAO.
+    let preflight = client
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("http://127.0.0.1:{http_port}/v1/chat/completions"),
+        )
+        .header("Origin", "vscode-file://vscode-app")
+        .header("Access-Control-Request-Method", "POST")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("vscode-file://vscode-app")
+    );
+
+    // POST from app:// receives echoed ACAO.
+    let post_ok = client
+        .post(format!("http://127.0.0.1:{http_port}/v1/chat/completions"))
+        .header("Origin", "app://obsidian.md")
+        .json(&json!({
+            "model": "gpt-4o",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_ok.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        post_ok
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("app://obsidian.md")
+    );
+
+    // Arbitrary web origins never receive ACAO (prevents drive-by website access).
+    let web_preflight = client
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("http://127.0.0.1:{http_port}/v1/chat/completions"),
+        )
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert!(web_preflight.headers().get("access-control-allow-origin").is_none());
+
+    // /healthz never emits CORS headers even for Electron origins.
+    let health = client
+        .get(format!("http://127.0.0.1:{http_port}/healthz"))
+        .header("Origin", "vscode-file://vscode-app")
+        .send()
+        .await
+        .unwrap();
+    assert!(health.headers().get("access-control-allow-origin").is_none());
+
+    let _ = shutdown.send(true);
+}
+
 type ScriptedTurn = Vec<Result<CanonicalEvent, String>>;
 
 #[derive(Clone, Default)]

@@ -3,8 +3,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
@@ -60,7 +61,7 @@ pub fn build_router_with_diagnostics<B: Backend + 'static>(
         diagnostics,
     };
 
-    Router::new()
+    let api_routes = Router::new()
         .route("/v1/chat/completions", post(handle_openai_chat::<B>))
         .route("/openai/v1/chat/completions", post(handle_openai_chat::<B>))
         .route("/v1/messages", post(handle_anthropic_messages::<B>))
@@ -70,9 +71,53 @@ pub fn build_router_with_diagnostics<B: Backend + 'static>(
         )
         .route("/v1/models", get(handle_models::<B>))
         .route("/openai/v1/models", get(handle_models::<B>))
+        .layer(middleware::from_fn(electron_origin_cors));
+
+    api_routes
         .route("/healthz", get(handle_healthz::<B>))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
+}
+
+fn is_allowed_electron_origin(origin: &str) -> bool {
+    origin.starts_with("vscode-file://") || origin.starts_with("app://")
+}
+
+async fn electron_origin_cors(req: Request, next: Next) -> Response {
+    let allowed_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .filter(|origin| is_allowed_electron_origin(origin))
+        .and_then(|origin| HeaderValue::from_str(origin).ok());
+
+    if req.method() == Method::OPTIONS
+        && let Some(origin) = allowed_origin
+    {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        let headers = resp.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static(
+                "authorization, content-type, x-api-key, anthropic-version, anthropic-dangerous-direct-browser-access",
+            ),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        return resp;
+    }
+
+    let mut resp = next.run(req).await;
+    if let Some(origin) = allowed_origin {
+        let headers = resp.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    resp
 }
 
 async fn handle_openai_chat<B: Backend + 'static>(

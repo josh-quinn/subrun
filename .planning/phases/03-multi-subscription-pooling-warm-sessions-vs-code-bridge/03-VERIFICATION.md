@@ -31,7 +31,7 @@ covered_files:
   - src/main.rs
   - src/proxy/router.rs
   - src/session.rs
-covered_digest: "v5:sha256:c471207977c3fbe4ecbad1b0d4172add528efe9d95e340845d2381a9a0330aae"
+covered_digest: "v5:sha256:e59422c14738ca91c8875bb497ead61ee610b5c6c800c017017ee0975e477453"
 behavior_unverified: 0
 overrides_applied: 0
 human_verification:

@@ -27,7 +27,7 @@ covered_files:
   - src/proxy/mod.rs
   - src/proxy/router.rs
   - src/proxy/transparent.rs
-covered_digest: "v5:sha256:0a49fb52e939d15354ece72795134eb4e2785eaa748c6f217d5c761e3c87525c"
+covered_digest: "v5:sha256:4c858bea4ced483d00a7a24bb44db1990a5a17d3b950916216ff8b42441372e6"
 behavior_unverified: 0
 overrides_applied: 0
 human_verification:
