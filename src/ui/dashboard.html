@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>subrun — Local Control Plane</title>
+  <style>
+    :root {
+      --bg: #0b1017;
+      --surface: #121a24;
+      --surface-2: #17212e;
+      --border: #253447;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f4f7fb;
+        --surface: #ffffff;
+        --surface-2: #eef3f8;
+        --border: #d0dce8;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #0284c7;
+        --ok: #16a34a;
+        --warn: #d97706;
+        --err: #dc2626;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-family: var(--mono);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+    main {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 18px 20px 36px;
+      display: grid;
+      gap: 16px;
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    .kpi .val { font-family: var(--mono); font-size: 22px; font-weight: 700; margin-top: 4px; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      gap: 16px;
+    }
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    h2 { margin: 0; font-size: 15px; letter-spacing: .01em; }
+    .muted { color: var(--muted); font-size: 12px; }
+    button {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover { border-color: var(--accent); color: var(--accent); }
+    button.primary { background: var(--accent); color: #04121d; border-color: var(--accent); }
+    button.primary:hover { opacity: .9; color: #04121d; }
+    button.danger { border-color: var(--err); color: var(--err); }
+    .pool-list { display: grid; gap: 10px; }
+    .member {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: grid;
+      gap: 8px;
+    }
+    .member-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .member-name { font-family: var(--mono); font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+    .tag {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      border: 1px solid var(--border);
+    }
+    .tag.ok { border-color: var(--ok); color: var(--ok); }
+    .tag.warn { border-color: var(--warn); color: var(--warn); }
+    .tag.err { border-color: var(--err); color: var(--err); }
+    .tag.accent { border-color: var(--accent); color: var(--accent); }
+    .bars { display: grid; gap: 6px; }
+    .bar-row { display: grid; grid-template-columns: 34px 1fr 125px; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11px; }
+    .track { height: 7px; border-radius: 999px; background: var(--bg); overflow: hidden; border: 1px solid var(--border); }
+    .fill { height: 100%; background: var(--ok); transition: width .2s ease; }
+    .fill.warn { background: var(--warn); }
+    .fill.err { background: var(--err); }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+    .table-wrap { overflow-x: auto; max-height: 360px; overflow-y: auto; }
+    .tls-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warn);
+      border-radius: 6px;
+      padding: 8px 10px;
+      display: grid;
+      gap: 4px;
+      font-size: 12px;
+    }
+    textarea {
+      width: 100%;
+      min-height: 220px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      resize: vertical;
+    }
+    input[type="text"], input[type="password"] {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .status-line { font-family: var(--mono); font-size: 12px; min-height: 18px; }
+    .status-line.ok { color: var(--ok); }
+    .status-line.err { color: var(--err); }
+    .auth-banner {
+      background: var(--surface);
+      border: 1px solid var(--warn);
+      border-radius: 10px;
+      padding: 14px;
+      display: none;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>subrun</span>
+      <span id="versionPill" class="pill">v2</span>
+      <span id="ssePill" class="pill"><span id="sseDot" class="dot"></span><span id="sseText">connecting</span></span>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <span id="portsPill" class="pill">HTTP :- · MITM :-</span>
+      <button id="refreshBtn" type="button">Refresh</button>
+      <button id="pingAllBtn" class="primary" type="button">Ping Backends</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="authBanner" class="auth-banner">
+      <strong>Control-plane token required:</strong>
+      <input id="tokenInput" type="password" placeholder="Paste session token from subrun serve" style="min-width:300px" />
+      <button id="tokenSaveBtn" class="primary" type="button">Unlock</button>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="label">Total Requests</div><div id="kpiReqs" class="val">0</div></div>
+      <div class="kpi"><div class="label">Active Streams</div><div id="kpiActive" class="val">0</div></div>
+      <div class="kpi"><div class="label">Tokens (In / Out)</div><div id="kpiTokens" class="val">0 / 0</div></div>
+      <div class="kpi"><div class="label">Sticky Sessions</div><div id="kpiSticky" class="val">0</div></div>
+      <div class="kpi"><div class="label">TLS Alerts</div><div id="kpiTls" class="val">0</div></div>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <h2>Subscription Pool &amp; Quotas</h2>
+          <button id="unpinBtn" type="button">Unpin</button>
+        </div>
+        <div id="poolList" class="pool-list"></div>
+        <div id="poolMsg" class="status-line"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>TLS Diagnostics</h2>
+          <span id="tlsSummary" class="muted">0 failures</span>
+        </div>
+        <div id="tlsList" style="display:grid;gap:8px;max-height:320px;overflow-y:auto"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Live Request &amp; Tool-Call Inspector <span class="muted">(metadata-only — zero prompt or key capture)</span></h2>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="filterInput" type="text" placeholder="Filter model, backend, tool..." />
+          <button id="clearFeedBtn" type="button">Clear View</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Protocol</th>
+              <th>Model</th>
+              <th>Backend</th>
+              <th>Status</th>
+              <th>Latency</th>
+              <th>Tokens</th>
+              <th>Tools / Notes</th>
+            </tr>
+          </thead>
+          <tbody id="reqBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Config &amp; Model Aliases <span id="configPathLabel" class="muted"></span></h2>
+        <div style="display:flex;gap:8px">
+          <button id="reloadCfgBtn" type="button">Reload</button>
+          <button id="saveCfgBtn" class="primary" type="button">Validate &amp; Save config.json</button>
+        </div>
+      </div>
+      <textarea id="cfgEditor" spellcheck="false"></textarea>
+      <div id="cfgMsg" class="status-line"></div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const qs = new URLSearchParams(window.location.search);
+      let token = qs.get("token") || sessionStorage.getItem("subrun_ui_token") || "";
+      if (qs.has("token")) {
+        sessionStorage.setItem("subrun_ui_token", token);
+        const cleanUrl = window.location.pathname;
+        window.history.replaceState({}, "", cleanUrl);
+      }
+
+      let requests = [];
+      let pingResults = {};
+      let eventSource = null;
+
+      const $ = (id) => document.getElementById(id);
+
+      function showAuthBanner(show) {
+        $("authBanner").style.display = show ? "flex" : "none";
+      }
+
+      async function apiFetch(path, opts = {}) {
+        const headers = Object.assign({ Authorization: `Bearer ${token}` }, opts.headers || {});
+        const resp = await fetch(path, Object.assign({}, opts, { headers }));
+        if (resp.status === 401) {
+          showAuthBanner(true);
+          throw new Error("Unauthorized — provide control-plane session token");
+        }
+        showAuthBanner(false);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.error || `HTTP ${resp.status}`);
+        }
+        return data;
+      }
+
+      function setStatus(id, text, isErr) {
+        const el = $(id);
+        el.textContent = text;
+        el.className = "status-line " + (text ? (isErr ? "err" : "ok") : "");
+      }
+
+      function esc(s) {
+        return String(s == null ? "" : s)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function barClass(pct, shed) {
+        if (shed || pct >= 90) return "err";
+        if (pct >= 70) return "warn";
+        return "";
+      }
+
+      function renderPool(pool) {
+        $("kpiSticky").textContent = String(pool.sticky_sessions || 0);
+        const list = $("poolList");
+        list.innerHTML = "";
+        for (const m of pool.members || []) {
+          const ping = pingResults[m.backend];
+          const tags = [];
+          if (m.primary) tags.push(`<span class="tag accent">primary</span>`);
+          if (m.pinned) tags.push(`<span class="tag ok">pinned</span>`);
+          if (m.drained) tags.push(`<span class="tag err">drained</span>`);
+          if (m.shed) tags.push(`<span class="tag warn">quota-shed</span>`);
+          if (m.cooldown_remaining_secs > 0) {
+            tags.push(`<span class="tag warn">cooldown ${m.cooldown_remaining_secs}s</span>`);
+          }
+          if (ping) {
+            tags.push(`<span class="tag ${ping.ok ? "ok" : "err"}">${ping.ok ? "ok" : "fail"} ${ping.latency_ms}ms</span>`);
+          }
+          const w5 = m.window_5h;
+          const w7 = m.window_7d;
+          const div = document.createElement("div");
+          div.className = "member";
+          div.innerHTML = `
+            <div class="member-top">
+              <div class="member-name">${esc(m.backend)} ${tags.join(" ")}</div>
+              <div class="actions">
+                ${pool.is_pool ? `
+                  <button data-act="pin" data-b="${esc(m.backend)}">${m.pinned ? "Unpin" : "Pin"}</button>
+                  <button data-act="drain" data-b="${esc(m.backend)}" data-v="${!m.drained}">${m.drained ? "Undrain" : "Drain"}</button>
+                  ${m.cooldown_remaining_secs > 0 ? `<button data-act="clear" data-b="${esc(m.backend)}">Clear Cooldown</button>` : ""}
+                ` : ""}
+                <button data-act="ping" data-b="${esc(m.backend)}">Ping</button>
+              </div>
+            </div>
+            <div class="bars">
+              <div class="bar-row">
+                <span>5h</span>
+                <div class="track"><div class="fill ${barClass(w5.utilization_pct, w5.shed)}" style="width:${w5.utilization_pct}%"></div></div>
+                <span>${w5.requests_used}/${w5.requests_limit || "∞"} req</span>
+              </div>
+              <div class="bar-row">
+                <span>7d</span>
+                <div class="track"><div class="fill ${barClass(w7.utilization_pct, w7.shed)}" style="width:${w7.utilization_pct}%"></div></div>
+                <span>${w7.tokens_used}/${w7.tokens_limit || "∞"} tok</span>
+              </div>
+            </div>
+            ${ping ? `<div class="muted">${esc(ping.detail)}</div>` : ""}
+          `;
+          list.appendChild(div);
+        }
+      }
+
+      function renderTls(diag) {
+        $("kpiTls").textContent = String(diag.total_failures || 0);
+        $("tlsSummary").textContent = `${diag.total_failures || 0} total failure(s)`;
+        const list = $("tlsList");
+        list.innerHTML = "";
+        const items = (diag.recent || []).slice().reverse();
+        if (items.length === 0) {
+          list.innerHTML = `<div class="muted">No TLS handshake failures recorded.</div>`;
+          return;
+        }
+        for (const ev of items) {
+          const el = document.createElement("div");
+          el.className = "tls-item";
+          el.innerHTML = `
+            <div style="display:flex;justify-content:space-between;gap:8px">
+              <strong>${esc(ev.host)} · ${esc(ev.category)}</strong>
+              <button data-copy="${esc(ev.remediation)}">Copy Fix</button>
+            </div>
+            <div class="muted">${esc(ev.alert_detail)}</div>
+            <div>${esc(ev.remediation)}</div>
+          `;
+          list.appendChild(el);
+        }
+      }
+
+      function renderRequests() {
+        const filter = $("filterInput").value.trim().toLowerCase();
+        const body = $("reqBody");
+        body.innerHTML = "";
+        const rows = requests.slice().reverse().filter((r) => {
+          if (!filter) return true;
+          const hay = `${r.protocol} ${r.model} ${r.backend} ${(r.tool_names || []).join(" ")} ${r.error_summary || ""}`.toLowerCase();
+          return hay.includes(filter);
+        });
+        if (rows.length === 0) {
+          body.innerHTML = `<tr><td colspan="8" class="muted">No requests yet.</td></tr>`;
+          return;
+        }
+        for (const r of rows) {
+          const ts = new Date((r.timestamp_unix_secs || 0) * 1000).toLocaleTimeString();
+          const ok = r.status_code && r.status_code < 400 && !r.error_summary;
+          const statusCell = r.pending
+            ? `<span class="tag accent">streaming</span>`
+            : `<span class="tag ${ok ? "ok" : "err"}">${esc(r.status_code)}</span>`;
+          const tools = (r.tool_names || []).length ? `tools: ${r.tool_names.join(", ")}` : (r.stop_reason || "");
+          const note = r.error_summary ? `${tools ? tools + " · " : ""}${r.error_summary}` : tools;
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${esc(ts)}</td>
+            <td>${esc(r.protocol)}</td>
+            <td>${esc(r.model)}</td>
+            <td>${esc(r.backend)}</td>
+            <td>${statusCell}</td>
+            <td>${r.pending ? "…" : `${r.latency_ms}ms`}</td>
+            <td>${r.input_tokens || 0}/${r.output_tokens || 0}</td>
+            <td>${esc(note)}</td>
+          `;
+          body.appendChild(tr);
+        }
+      }
+
+      async function loadState() {
+        try {
+          const st = await apiFetch("/api/ui/state");
+          $("versionPill").textContent = `v${st.version}`;
+          $("portsPill").textContent = `HTTP :${st.listeners.http_port} · MITM :${st.listeners.mitm_port}`;
+          $("kpiReqs").textContent = String(st.telemetry.total_requests || 0);
+          $("kpiActive").textContent = String(st.telemetry.active_requests || 0);
+          $("kpiTokens").textContent = `${st.telemetry.total_input_tokens || 0} / ${st.telemetry.total_output_tokens || 0}`;
+          requests = (st.telemetry.recent || []).slice();
+          renderPool(st.pool);
+          renderTls(st.tls_diagnostics);
+          renderRequests();
+        } catch (err) {
+          setStatus("poolMsg", err.message, true);
+        }
+      }
+
+      async function loadConfig() {
+        try {
+          const cfg = await apiFetch("/api/ui/config");
+          $("configPathLabel").textContent = `(${cfg.config_path}${cfg.exists ? "" : " — not yet created"})`;
+          const editable = {
+            pool: cfg.pool,
+            sticky_ttl_secs: cfg.sticky_ttl_secs,
+            default_cooldown_secs: cfg.default_cooldown_secs,
+            quotas: cfg.quotas,
+            aliases: cfg.aliases,
+            vscode_lm: {
+              url: cfg.vscode_lm.url,
+              clear_token: false
+            }
+          };
+          $("cfgEditor").value = JSON.stringify(editable, null, 2);
+          setStatus(
+            "cfgMsg",
+            cfg.vscode_lm.token_configured ? "vscode_lm.token is configured (masked; preserved unless replaced or clear_token=true)." : "",
+            false
+          );
+        } catch (err) {
+          setStatus("cfgMsg", err.message, true);
+        }
+      }
+
+      function connectEvents() {
+        if (eventSource) eventSource.close();
+        if (!token) {
+          showAuthBanner(true);
+          return;
+        }
+        eventSource = new EventSource(`/api/ui/events?token=${encodeURIComponent(token)}`);
+        eventSource.onopen = () => {
+          $("sseDot").className = "dot ok";
+          $("sseText").textContent = "live";
+        };
+        eventSource.onerror = () => {
+          $("sseDot").className = "dot warn";
+          $("sseText").textContent = "reconnecting";
+        };
+        eventSource.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === "request_started") {
+              requests.push(Object.assign({ pending: true }, msg));
+              if (requests.length > 200) requests.shift();
+              $("kpiReqs").textContent = String(Number($("kpiReqs").textContent || "0") + 1);
+              $("kpiActive").textContent = String(Number($("kpiActive").textContent || "0") + 1);
+              renderRequests();
+            } else if (msg.type === "request_completed") {
+              const idx = requests.findIndex((r) => r.id === msg.id);
+              if (idx >= 0) requests[idx] = msg;
+              else requests.push(msg);
+              if (requests.length > 200) requests.shift();
+              loadState();
+            } else if (msg.type === "pool_updated") {
+              renderPool(msg);
+            } else if (msg.type === "tls_failure") {
+              loadState();
+            }
+          } catch (_) {}
+        };
+      }
+
+      $("poolList").addEventListener("click", async (ev) => {
+        const btn = ev.target.closest("button[data-act]");
+        if (!btn) return;
+        const act = btn.dataset.act;
+        const backend = btn.dataset.b;
+        try {
+          if (act === "pin") {
+            const unpin = btn.textContent === "Unpin";
+            const res = await apiFetch("/api/ui/pool/pin", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ backend: unpin ? null : backend }),
+            });
+            renderPool(res.pool);
+            setStatus("poolMsg", unpin ? "Cleared backend pin." : `Pinned ${backend}.`, false);
+          } else if (act === "drain") {
+            const drained = btn.dataset.v === "true";
+            const res = await apiFetch("/api/ui/pool/drain", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ backend, drained }),
+            });
+            renderPool(res.pool);
+            setStatus("poolMsg", `${drained ? "Drained" : "Undrained"} ${backend}.`, false);
+          } else if (act === "clear") {
+            const res = await apiFetch("/api/ui/pool/clear-cooldown", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ backend }),
+            });
+            renderPool(res.pool);
+            setStatus("poolMsg", `Cleared cooldown for ${backend}.`, false);
+          } else if (act === "ping") {
+            setStatus("poolMsg", `Pinging ${backend}...`, false);
+            const res = await apiFetch("/api/ui/ping", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ backend }),
+            });
+            pingResults[backend] = res;
+            await loadState();
+            setStatus("poolMsg", `Ping ${backend}: ${res.ok ? "OK" : "FAIL"} (${res.latency_ms}ms) — ${res.detail}`, !res.ok);
+          }
+        } catch (err) {
+          setStatus("poolMsg", err.message, true);
+        }
+      });
+
+      $("tlsList").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-copy]");
+        if (!btn) return;
+        navigator.clipboard?.writeText(btn.dataset.copy || "").catch(() => {});
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = "Copy Fix"; }, 1200);
+      });
+
+      $("unpinBtn").addEventListener("click", async () => {
+        try {
+          const res = await apiFetch("/api/ui/pool/pin", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ backend: null }),
+          });
+          renderPool(res.pool);
+          setStatus("poolMsg", "Cleared backend pin.", false);
+        } catch (err) {
+          setStatus("poolMsg", err.message, true);
+        }
+      });
+
+      $("pingAllBtn").addEventListener("click", async () => {
+        const buttons = Array.from(document.querySelectorAll('#poolList button[data-act="ping"]'));
+        for (const btn of buttons) btn.click();
+      });
+
+      $("refreshBtn").addEventListener("click", () => { loadState(); loadConfig(); });
+      $("reloadCfgBtn").addEventListener("click", loadConfig);
+      $("filterInput").addEventListener("input", renderRequests);
+      $("clearFeedBtn").addEventListener("click", () => { requests = []; renderRequests(); });
+
+      $("saveCfgBtn").addEventListener("click", async () => {
+        try {
+          const parsed = JSON.parse($("cfgEditor").value);
+          const res = await apiFetch("/api/ui/config", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(parsed),
+          });
+          setStatus("cfgMsg", res.restart_note || "Saved config.json.", false);
+        } catch (err) {
+          setStatus("cfgMsg", err.message, true);
+        }
+      });
+
+      $("tokenSaveBtn").addEventListener("click", () => {
+        token = $("tokenInput").value.trim();
+        sessionStorage.setItem("subrun_ui_token", token);
+        loadState();
+        loadConfig();
+        connectEvents();
+      });
+
+      loadState();
+      loadConfig();
+      connectEvents();
+    })();
+  </script>
+</body>
+</html>

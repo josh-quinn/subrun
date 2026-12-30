@@ -22,8 +22,13 @@ use crate::hooks::{self, HookArtifacts, HookError};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
 use crate::proxy::diagnostics::TlsDiagnostics;
 use crate::proxy::mitm::serve_mitm_with_diagnostics;
-use crate::proxy::router::build_router_with_diagnostics;
+use crate::proxy::router::{build_router_with_diagnostics, build_router_with_telemetry};
 use crate::proxy::transparent::serve_transparent_with_diagnostics;
+use crate::telemetry::TelemetryHub;
+use crate::ui::{
+    ListenerSummary, UiError, UiState, build_ui_router, generate_session_token,
+    parse_loopback_socket_addr, spawn_tls_telemetry_forwarder,
+};
 
 pub const DEFAULT_VSCODE_LM_URL: &str = "http://127.0.0.1:4000/v1/chat/completions";
 pub const DUMMY_API_KEY: &str = "sk-subrun-local";
@@ -42,6 +47,8 @@ pub enum LauncherError {
     Hook(#[from] HookError),
     #[error("bridge transport error: {0}")]
     BridgeTransport(#[from] BridgeTransportError),
+    #[error("control-plane UI error: {0}")]
+    Ui(#[from] UiError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -75,6 +82,7 @@ pub struct ServeOptions {
     pub ca_dir: Option<PathBuf>,
     pub vscode_lm_url: Option<String>,
     pub vscode_lm_token: Option<String>,
+    pub ui_bind: Option<String>,
 }
 
 /// Resolves the VS Code LM bridge bearer token with CLI > env > config precedence,
@@ -340,6 +348,23 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
     let bundle = ca.write_bundle(&ca_dir)?;
 
     let default_cfg = config::default_config_path();
+    let effective_config_path = opts
+        .config_path
+        .clone()
+        .or_else(|| default_cfg.clone())
+        .unwrap_or_else(|| PathBuf::from("config.json"));
+    let loaded_cfg =
+        config::load_config_with_default(opts.config_path.as_deref(), default_cfg.as_deref())?;
+    let effective_vscode_lm_url = opts
+        .vscode_lm_url
+        .clone()
+        .or_else(|| loaded_cfg.as_ref().and_then(|c| c.vscode_lm.url.clone()))
+        .unwrap_or_else(|| DEFAULT_VSCODE_LM_URL.to_owned());
+    let effective_vscode_lm_token = resolve_vscode_lm_token(
+        opts.vscode_lm_token.clone(),
+        std::env::var("SUBRUN_VSCODE_LM_TOKEN").ok(),
+        loaded_cfg.as_ref().and_then(|c| c.vscode_lm.token.clone()),
+    );
     let (backend, primary_backend) = build_configured_backend(
         opts.backend,
         opts.pool.as_deref(),
@@ -350,11 +375,29 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         opts.tool_bridge,
     )?;
     let diagnostics = Arc::new(TlsDiagnostics::default());
-    let router = build_router_with_diagnostics(
+    let telemetry = opts.ui_bind.as_ref().map(|_| Arc::new(TelemetryHub::new()));
+    let router = build_router_with_telemetry(
         Arc::clone(&backend),
         primary_backend,
         Some(Arc::clone(&diagnostics)),
+        telemetry.as_ref().map(Arc::clone),
     );
+
+    let ui_listener_and_token = match opts.ui_bind.as_deref() {
+        Some(raw) => {
+            let ui_sock = parse_loopback_socket_addr(raw)?;
+            let listener = TcpListener::bind(ui_sock)
+                .await
+                .map_err(|source| UiError::Bind {
+                    addr: ui_sock,
+                    source,
+                })?;
+            let bound = listener.local_addr()?;
+            let token = generate_session_token();
+            Some((listener, bound, token))
+        }
+        None => None,
+    };
 
     let http_listener = TcpListener::bind(&opts.bind).await?;
     let mitm_listener = TcpListener::bind(&opts.mitm_bind).await?;
@@ -382,6 +425,10 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         return Err(BridgeTransportError::UnsupportedPlatform("--unix-bind").into());
     }
 
+    let ui_url = ui_listener_and_token
+        .as_ref()
+        .map(|(_, addr, token)| format!("http://{addr}/?token={token}"));
+
     print_serve_instructions(
         &backend,
         primary_backend,
@@ -392,11 +439,38 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         opts.unix_bind.as_deref(),
         opts.unix_mode,
         opts.unix_target,
+        ui_url.as_deref(),
         &bundle,
     );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let http_task = spawn_http_server(http_listener, router.clone(), shutdown_rx.clone());
+    let (ui_task, tls_forwarder_task) = match (ui_listener_and_token, telemetry) {
+        (Some((ui_listener, ui_bound, session_token)), Some(hub)) => {
+            let ui_router = build_ui_router(UiState {
+                backend: Arc::clone(&backend),
+                primary_backend,
+                diagnostics: Arc::clone(&diagnostics),
+                telemetry: Arc::clone(&hub),
+                listeners: ListenerSummary {
+                    http_port: http_addr.port(),
+                    mitm_port: mitm_addr.port(),
+                    transparent_addr: transparent_addr.map(|a| a.to_string()),
+                    unix_bind: opts.unix_bind.as_ref().map(|p| p.display().to_string()),
+                    ui_addr: ui_bound.to_string(),
+                },
+                config_path: effective_config_path,
+                vscode_lm_url: effective_vscode_lm_url,
+                vscode_lm_token: effective_vscode_lm_token,
+                session_token,
+            });
+            let ui_srv = spawn_http_server(ui_listener, ui_router, shutdown_rx.clone());
+            let fwd =
+                spawn_tls_telemetry_forwarder(Arc::clone(&diagnostics), hub, shutdown_rx.clone());
+            (Some(ui_srv), Some(fwd))
+        }
+        _ => (None, None),
+    };
     let transparent_task = transparent_listener.map(|tl| {
         tokio::spawn(serve_transparent_with_diagnostics(
             tl,
@@ -431,6 +505,12 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
     let _ = tokio::time::timeout(Duration::from_secs(3), async {
         let _ = http_task.await;
         let _ = mitm_task.await;
+        if let Some(task) = ui_task {
+            let _ = task.await;
+        }
+        if let Some(task) = tls_forwarder_task {
+            let _ = task.await;
+        }
         if let Some(task) = transparent_task {
             let _ = task.await;
         }
@@ -479,6 +559,7 @@ fn print_serve_instructions(
     unix_bind: Option<&Path>,
     unix_mode: u32,
     unix_target: UnixTarget,
+    ui_url: Option<&str>,
     bundle: &CaBundlePaths,
 ) {
     let ca_pem = bundle.ca_pem_path.display();
@@ -497,6 +578,9 @@ fn print_serve_instructions(
     eprintln!("subrun serve listening ({backend_desc}, tool_bridge={tool_bridge})");
     eprintln!("  HTTP facade : http://127.0.0.1:{http_port}");
     eprintln!("  MITM proxy  : http://127.0.0.1:{mitm_port}");
+    if let Some(url) = ui_url {
+        eprintln!("  Control UI  : {url}");
+    }
     if let Some(addr) = transparent_addr {
         eprintln!("  Transparent : tls://{addr}");
     }

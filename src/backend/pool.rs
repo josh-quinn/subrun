@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use tokio::sync::mpsc;
 use tracing::debug;
 
@@ -272,11 +273,54 @@ struct StickyEntry {
     last_used: Instant,
 }
 
+/// Rolling usage and shed state for one quota window (`5h` or `7d`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PoolWindowSnapshot {
+    pub requests_used: u64,
+    pub requests_limit: u64,
+    pub tokens_used: u64,
+    pub tokens_limit: u64,
+    pub utilization_pct: u8,
+    pub shed: bool,
+}
+
+/// Live health, quota, and operator-control state for a single pool member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackendPoolStatus {
+    pub backend: BackendId,
+    pub primary: bool,
+    pub pinned: bool,
+    pub drained: bool,
+    pub cooldown_remaining_secs: u64,
+    pub shed: bool,
+    pub window_5h: PoolWindowSnapshot,
+    pub window_7d: PoolWindowSnapshot,
+}
+
+/// Point-in-time snapshot of the subscription pool exposed to the localhost control plane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PoolSnapshot {
+    pub is_pool: bool,
+    pub sticky_sessions: usize,
+    pub pinned_backend: Option<BackendId>,
+    pub members: Vec<BackendPoolStatus>,
+}
+
+fn utilization_pct(used: u64, limit: u64) -> u8 {
+    if limit == 0 {
+        return 0;
+    }
+    let pct = (u128::from(used) * 100) / u128::from(limit);
+    pct.min(100) as u8
+}
+
 #[derive(Default)]
 struct PoolState {
     cooldowns: BTreeMap<BackendId, Instant>,
     windows: BTreeMap<BackendId, BackendWindows>,
     sticky: BTreeMap<[u8; 32], StickyEntry>,
+    pinned_backend: Option<BackendId>,
+    drained: BTreeSet<BackendId>,
 }
 
 impl PoolState {
@@ -430,6 +474,128 @@ impl<B> PooledBackend<B> {
         self.members.iter().map(|m| m.id).collect()
     }
 
+    /// Returns a live snapshot of all pool members, rolling `5h`/`7d` windows, cooldowns, and pins.
+    pub fn snapshot(&self) -> PoolSnapshot {
+        let now = self.clock.now();
+        let now_secs = self.elapsed_secs(now);
+        let mut state = self.state.lock().expect("pool state lock poisoned");
+        state.evict_expired(now);
+
+        let pinned_backend = state.pinned_backend;
+        let sticky_sessions = state.sticky.len();
+        let mut members = Vec::with_capacity(self.members.len());
+
+        for (idx, member) in self.members.iter().enumerate() {
+            let id = member.id;
+            let cooldown_remaining_secs = state
+                .cooldowns
+                .get(&id)
+                .and_then(|until| until.checked_duration_since(now))
+                .map(ceil_duration_secs)
+                .unwrap_or(0);
+            let drained = state.drained.contains(&id);
+            let quota_cfg = self.config.quotas.get(&id).copied().unwrap_or_default();
+            let win = state.windows.entry(id).or_default();
+
+            let (req_5h, tok_5h) = win.window_5h.totals(now_secs);
+            let lim_5h = quota_cfg.window_5h.unwrap_or_default();
+            let shed_5h = quota_cfg.window_5h.is_some_and(|l| {
+                is_quota_shed(req_5h, l.limit_requests) || is_quota_shed(tok_5h, l.limit_tokens)
+            });
+            let util_5h = utilization_pct(req_5h, lim_5h.limit_requests)
+                .max(utilization_pct(tok_5h, lim_5h.limit_tokens));
+
+            let (req_7d, tok_7d) = win.window_7d.totals(now_secs);
+            let lim_7d = quota_cfg.window_7d.unwrap_or_default();
+            let shed_7d = quota_cfg.window_7d.is_some_and(|l| {
+                is_quota_shed(req_7d, l.limit_requests) || is_quota_shed(tok_7d, l.limit_tokens)
+            });
+            let util_7d = utilization_pct(req_7d, lim_7d.limit_requests)
+                .max(utilization_pct(tok_7d, lim_7d.limit_tokens));
+
+            members.push(BackendPoolStatus {
+                backend: id,
+                primary: idx == 0,
+                pinned: pinned_backend == Some(id),
+                drained,
+                cooldown_remaining_secs,
+                shed: shed_5h || shed_7d,
+                window_5h: PoolWindowSnapshot {
+                    requests_used: req_5h,
+                    requests_limit: lim_5h.limit_requests,
+                    tokens_used: tok_5h,
+                    tokens_limit: lim_5h.limit_tokens,
+                    utilization_pct: util_5h,
+                    shed: shed_5h,
+                },
+                window_7d: PoolWindowSnapshot {
+                    requests_used: req_7d,
+                    requests_limit: lim_7d.limit_requests,
+                    tokens_used: tok_7d,
+                    tokens_limit: lim_7d.limit_tokens,
+                    utilization_pct: util_7d,
+                    shed: shed_7d,
+                },
+            });
+        }
+
+        PoolSnapshot {
+            is_pool: true,
+            sticky_sessions,
+            pinned_backend,
+            members,
+        }
+    }
+
+    /// Pins (or clears pin on) a backend member for subsequent requests.
+    pub fn set_pinned_backend(&self, backend: Option<BackendId>) -> Result<PoolSnapshot, String> {
+        if let Some(id) = backend
+            && !self.members.iter().any(|m| m.id == id)
+        {
+            return Err(format!("backend '{id}' is not in the active pool"));
+        }
+        {
+            let mut state = self.state.lock().expect("pool state lock poisoned");
+            state.pinned_backend = backend;
+        }
+        Ok(self.snapshot())
+    }
+
+    /// Marks a backend member drained (excluded from routing) or active again.
+    pub fn set_backend_drained(
+        &self,
+        backend: BackendId,
+        drained: bool,
+    ) -> Result<PoolSnapshot, String> {
+        if !self.members.iter().any(|m| m.id == backend) {
+            return Err(format!("backend '{backend}' is not in the active pool"));
+        }
+        {
+            let mut state = self.state.lock().expect("pool state lock poisoned");
+            if drained {
+                state.drained.insert(backend);
+                if state.pinned_backend == Some(backend) {
+                    state.pinned_backend = None;
+                }
+            } else {
+                state.drained.remove(&backend);
+            }
+        }
+        Ok(self.snapshot())
+    }
+
+    /// Clears any active rate-limit or transient cooldown on a pool member.
+    pub fn clear_backend_cooldown(&self, backend: BackendId) -> Result<PoolSnapshot, String> {
+        if !self.members.iter().any(|m| m.id == backend) {
+            return Err(format!("backend '{backend}' is not in the active pool"));
+        }
+        {
+            let mut state = self.state.lock().expect("pool state lock poisoned");
+            state.cooldowns.remove(&backend);
+        }
+        Ok(self.snapshot())
+    }
+
     fn elapsed_secs(&self, now: Instant) -> u64 {
         now.saturating_duration_since(self.origin).as_secs()
     }
@@ -444,13 +610,18 @@ impl<B> PooledBackend<B> {
         let mut state = self.state.lock().expect("pool state lock poisoned");
         state.evict_expired(now);
 
+        let pinned_backend = state.pinned_backend;
         let sticky_backend =
             sticky_key.and_then(|key| state.sticky.get(&key).map(|e| e.backend_id));
         let mut indices = Vec::with_capacity(self.members.len());
 
-        for candidate_id in [preferred, sticky_backend].into_iter().flatten() {
+        for candidate_id in [pinned_backend, preferred, sticky_backend]
+            .into_iter()
+            .flatten()
+        {
             if let Some(idx) = self.members.iter().position(|m| m.id == candidate_id)
                 && !indices.contains(&idx)
+                && !state.drained.contains(&candidate_id)
                 && !state.cooldowns.contains_key(&candidate_id)
                 && !state.is_backend_shed(candidate_id, now_secs, &self.config.quotas)
             {
@@ -460,6 +631,7 @@ impl<B> PooledBackend<B> {
 
         for (idx, member) in self.members.iter().enumerate() {
             if !indices.contains(&idx)
+                && !state.drained.contains(&member.id)
                 && !state.cooldowns.contains_key(&member.id)
                 && !state.is_backend_shed(member.id, now_secs, &self.config.quotas)
             {
@@ -497,6 +669,10 @@ impl<B> PooledBackend<B> {
 impl<B: Backend + 'static> Backend for PooledBackend<B> {
     fn model_aliases(&self) -> Option<&BTreeMap<String, ModelAliasTarget>> {
         Some(&self.config.aliases)
+    }
+
+    fn pool_snapshot(&self) -> Option<PoolSnapshot> {
+        Some(self.snapshot())
     }
 
     async fn complete(

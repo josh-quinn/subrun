@@ -428,6 +428,70 @@ pub fn load_config_with_default(
     Ok(Some(cfg))
 }
 
+/// Validates and atomically writes `cfg` as pretty-printed JSON (`0600` on Unix) to `path`.
+pub fn save_config_atomic(path: &Path, cfg: &SubrunConfig) -> Result<(), ConfigError> {
+    cfg.validate()?;
+    let mut rendered = serde_json::to_string_pretty(cfg).map_err(|source| ConfigError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    rendered.push('\n');
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let tmp_name = format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.json"),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+
+    let write_res = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp_path)?;
+            file.write_all(rendered.as_bytes())?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(&tmp_path, rendered.as_bytes())?;
+        }
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if let Err(source) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+
+    Ok(())
+}
+
 /// Parses a comma-separated `--pool` list (`claude,copilot,agy[,vscode-lm]`).
 pub fn parse_pool_arg(raw: &str) -> Result<Vec<BackendId>, ConfigError> {
     if raw.trim().is_empty() {

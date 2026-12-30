@@ -119,6 +119,9 @@ enum Commands {
         /// Bearer token for the VS Code LM bridge (falls back to SUBRUN_VSCODE_LM_TOKEN env var).
         #[arg(long)]
         vscode_lm_token: Option<String>,
+        /// Optional loopback-only bind address for the embedded web control-plane dashboard (e.g. 127.0.0.1:8789).
+        #[arg(long, value_name = "LOOPBACK_ADDR")]
+        ui: Option<String>,
         #[arg(long)]
         verbose: bool,
     },
@@ -235,6 +238,7 @@ async fn main() -> ExitCode {
             ca_dir,
             vscode_lm_url,
             vscode_lm_token,
+            ui,
             ..
         } => match pool.as_deref().map(parse_pool_arg).transpose() {
             Ok(parsed_pool) => run_serve(ServeOptions {
@@ -251,6 +255,7 @@ async fn main() -> ExitCode {
                 ca_dir,
                 vscode_lm_url,
                 vscode_lm_token,
+                ui_bind: ui,
             })
             .await
             .map_err(|err| err.to_string()),

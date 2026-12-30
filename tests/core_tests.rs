@@ -1064,6 +1064,7 @@ fn serve_options_and_cli_expose_optional_transparent_and_bridge_flags() {
         ca_dir: None,
         vscode_lm_url: Some(DEFAULT_VSCODE_LM_URL.to_owned()),
         vscode_lm_token: None,
+        ui_bind: None,
     };
     assert!(default_opts.transparent_bind.is_none());
     assert!(default_opts.unix_bind.is_none());

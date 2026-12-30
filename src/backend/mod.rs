@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::backend::acp::{AcpBackend, AcpConfig};
 use crate::backend::claude_cli::ClaudeCliBackend;
-use crate::backend::pool::PooledBackend;
+use crate::backend::pool::{BackendPoolStatus, PoolSnapshot, PoolWindowSnapshot, PooledBackend};
 use crate::backend::vscode_lm::VscodeLmBackend;
 use crate::config::ModelAliasTarget;
 use crate::domain::{
@@ -29,6 +29,11 @@ pub trait Backend: Send + Sync {
 
     /// Optional configured model aliases advertised on `GET /v1/models`.
     fn model_aliases(&self) -> Option<&BTreeMap<String, ModelAliasTarget>> {
+        None
+    }
+
+    /// Optional live pool status snapshot for the control-plane UI.
+    fn pool_snapshot(&self) -> Option<PoolSnapshot> {
         None
     }
 }
@@ -73,6 +78,52 @@ impl AnyBackend {
             )),
         }
     }
+
+    pub fn snapshot_for_ui(&self, primary_backend: BackendId) -> PoolSnapshot {
+        match self {
+            Self::Pool(pool) => pool.snapshot(),
+            _ => PoolSnapshot {
+                is_pool: false,
+                sticky_sessions: 0,
+                pinned_backend: None,
+                members: vec![BackendPoolStatus {
+                    backend: primary_backend,
+                    primary: true,
+                    pinned: false,
+                    drained: false,
+                    cooldown_remaining_secs: 0,
+                    shed: false,
+                    window_5h: PoolWindowSnapshot::default(),
+                    window_7d: PoolWindowSnapshot::default(),
+                }],
+            },
+        }
+    }
+
+    pub fn set_pinned_backend(&self, backend: Option<BackendId>) -> Result<PoolSnapshot, String> {
+        match self {
+            Self::Pool(pool) => pool.set_pinned_backend(backend),
+            _ => Err("pinning requires running subrun with --pool".to_owned()),
+        }
+    }
+
+    pub fn set_backend_drained(
+        &self,
+        backend: BackendId,
+        drained: bool,
+    ) -> Result<PoolSnapshot, String> {
+        match self {
+            Self::Pool(pool) => pool.set_backend_drained(backend, drained),
+            _ => Err("draining requires running subrun with --pool".to_owned()),
+        }
+    }
+
+    pub fn clear_backend_cooldown(&self, backend: BackendId) -> Result<PoolSnapshot, String> {
+        match self {
+            Self::Pool(pool) => pool.clear_backend_cooldown(backend),
+            _ => Err("cooldown reset requires running subrun with --pool".to_owned()),
+        }
+    }
 }
 
 impl Backend for AnyBackend {
@@ -95,6 +146,13 @@ impl Backend for AnyBackend {
     fn model_aliases(&self) -> Option<&BTreeMap<String, ModelAliasTarget>> {
         match self {
             Self::Pool(pool) => pool.model_aliases(),
+            _ => None,
+        }
+    }
+
+    fn pool_snapshot(&self) -> Option<PoolSnapshot> {
+        match self {
+            Self::Pool(pool) => Some(pool.snapshot()),
             _ => None,
         }
     }
