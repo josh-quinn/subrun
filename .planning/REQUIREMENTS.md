@@ -31,8 +31,8 @@
 
 ### Feature Audit & Deep Research (Phase 9)
 
-- [ ] **FEAT-01**: Complete feature-by-feature audit and `/deep-research` gap analysis across all 4 wire protocols, 6 subscription/local backends, tool bridges, pooling/quotas, and interception Tiers 1–5 against real-world AI CLIs/SDKs, documented in `.planning/phases/09-feature-audit-deep-research/09-RESEARCH.md`.
-- [ ] **FEAT-02**: Remediate every high-impact bug, partial wiring gap, or parity issue identified in `09-RESEARCH.md` with automated regression tests, and explicitly classify deferred v3+ items so zero half-wired features ship in `v2.0.0`.
+- [x] **FEAT-01**: Complete feature-by-feature audit and `/deep-research` gap analysis across all 4 wire protocols, 6 subscription/local backends, tool bridges, pooling/quotas, and interception Tiers 1–5 against real-world AI CLIs/SDKs, documented in `.planning/phases/09-feature-audit-deep-research/09-RESEARCH.md`.
+- [x] **FEAT-02**: Remediate every high-impact bug, partial wiring gap, or parity issue identified in `09-RESEARCH.md` with automated regression tests, and explicitly classify deferred v3+ items so zero half-wired features ship in `v2.0.0`.
 
 ### Full Security & Deployment Audit (Phase 10)
 
@@ -57,6 +57,11 @@
 - **SEC-01**: Formally verified policy/redaction module experiment (e.g., Rattle in x86_64 OrbStack container)
 - **TUI-01**: Native terminal dashboard (`subrun top` / `ratatui`) consuming the Phase 5 SSE control-plane API
 - **QUBE-HW**: Bare-metal Xen Qubes OS 4.2+ and Fedora TemplateVM hardware validation (carried from v1.0 deferred list)
+- **AUX-API (Phase 9 D-01)**: Auxiliary metadata endpoints (`GET /v1/models/{id}`, `GET /v1beta/models`, `POST /v1/messages/count_tokens`, `POST /v1beta/models/{model}:countTokens`, `GET/DELETE /v1/responses/{id}`, and host-aware `/v1/models` switching)
+- **PROTO-ADV (Phase 9 D-02)**: Provider built-in server tools (`web_search_preview`, `file_search`, `code_interpreter`, `bash_20250124`, `text_editor_20250124`), Responses `item_reference`, interleaved multi-slot parallel tool-call streaming, and full JSON Schema argument validation
+- **MCP-STREAM (Phase 9 D-03)**: Full Streamable-HTTP MCP transport (`GET /mcp` SSE, `DELETE /mcp`, `Mcp-Session-Id`, JSON-RPC batching, non-blocking sequential multi-call turns)
+- **POOL-V3 (Phase 9 D-04)**: Native `gemini --acp` backend migration, multi-slot concurrent warm session pools, and persistent on-disk quota accounting across restarts
+- **CLI-V3 (Phase 9 D-05)**: `subrun doctor` subcommand, `subrun exec --ui` / `--rootless` CLI modes, `graftcp` SOCKS5 bridge, and VS Code extension `onDidChangeConfiguration` live hot-reload
 
 ## Out of Scope
 
@@ -83,8 +88,8 @@
 | HYBR-01 | Phase 7 | Complete |
 | INTC-02 | Phase 8 | Complete |
 | INTC-01 | Phase 8 | Complete |
-| FEAT-01 | Phase 9 | Pending |
-| FEAT-02 | Phase 9 | Pending |
+| FEAT-01 | Phase 9 | Complete |
+| FEAT-02 | Phase 9 | Complete |
 | AUD-01 | Phase 10 | Pending |
 | AUD-02 | Phase 10 | Pending |
 | AUD-03 | Phase 10 | Pending |
