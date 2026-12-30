@@ -9,7 +9,7 @@ This directory holds operational, configuration, and architectural documentation
 - **CLI & configuration reference**: See [CONFIGURATION.md](CONFIGURATION.md) and [`config.example.json`](../config.example.json).
 - **Qubes OS & isolated VM deployment**: See [deploy/qubes/QUBES.md](../deploy/qubes/QUBES.md).
 - **VS Code `vscode.lm` bridge extension**: See [extensions/subrun-lm-bridge/README.md](../extensions/subrun-lm-bridge/README.md).
-- **Architecture & ADRs**: See [DESIGN.md](../DESIGN.md) and [adr/README.md](adr/README.md).
+- **Architecture, security assessment & ADRs**: See [DESIGN.md](../DESIGN.md), [SECURITY_ASSESSMENT.md](SECURITY_ASSESSMENT.md), [GOVERNANCE.md](../GOVERNANCE.md), and [adr/README.md](adr/README.md).
 
 ## Using `subrun` Securely
 

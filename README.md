@@ -4,6 +4,7 @@
 [![Security](https://github.com/josh-quinn/subrun/actions/workflows/security.yml/badge.svg)](https://github.com/josh-quinn/subrun/actions/workflows/security.yml)
 [![CodeQL](https://github.com/josh-quinn/subrun/actions/workflows/codeql.yml/badge.svg)](https://github.com/josh-quinn/subrun/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/josh-quinn/subrun/badge)](https://scorecard.dev/viewer/?uri=github.com/josh-quinn/subrun)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19039/badge)](https://www.bestpractices.dev/projects/19039)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust Edition 2024](https://img.shields.io/badge/Rust-edition%202024-orange.svg)](Cargo.toml)
 [![Release](https://img.shields.io/github/v/release/josh-quinn/subrun?display_name=tag)](https://github.com/josh-quinn/subrun/releases)
@@ -144,11 +145,12 @@ Report security vulnerabilities privately via [GitHub Private Vulnerability Repo
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — Complete `config.json` schema, CLI/env/config precedence, quota math, and injected env vars
 - [deploy/qubes/QUBES.md](deploy/qubes/QUBES.md) — Qubes OS `ProxyVM`, air-gapped `qrexec`, and Lima/QEMU/OrbStack Unix-socket deployment kit
 - [extensions/subrun-lm-bridge/README.md](extensions/subrun-lm-bridge/README.md) — Zero-dependency loopback VS Code `vscode.lm` extension setup
-- [DESIGN.md](DESIGN.md) & [docs/adr/README.md](docs/adr/README.md) — Architecture design and ADRs
+- [DESIGN.md](DESIGN.md), [docs/SECURITY_ASSESSMENT.md](docs/SECURITY_ASSESSMENT.md), & [docs/adr/README.md](docs/adr/README.md) — Architecture design, threat model, and ADRs
 
 ## Contributing & License
 
 - Feedback and bug reports: [GitHub Issues](https://github.com/josh-quinn/subrun/issues)
-- Contribution guide, test policy, and commit conventions: [CONTRIBUTING.md](CONTRIBUTING.md) & [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- Governance and maintainer roles: [GOVERNANCE.md](GOVERNANCE.md)
+- Contribution guide, dependency policy, DCO sign-off, and commit conventions: [CONTRIBUTING.md](CONTRIBUTING.md) & [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Licensed under the [Apache License, Version 2.0](LICENSE).
