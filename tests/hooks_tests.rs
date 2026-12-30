@@ -162,6 +162,23 @@ fn sha256_base64_and_spki_pin_match_standard_vectors_and_openssl() {
 
         let expected = base64_encode(&sha256(&pkey_out.stdout));
         assert_eq!(rust_pin, expected);
+
+        // Verify all allowlisted leaf certs share one consistent leaf SPKI pin distinct from CA.
+        let openai_leaf = ca
+            .leaf_cert_der(subrun::domain::TargetHost::OpenAi)
+            .expect("openai leaf");
+        let anthropic_leaf = ca
+            .leaf_cert_der(subrun::domain::TargetHost::Anthropic)
+            .expect("anthropic leaf");
+        let gemini_leaf = ca
+            .leaf_cert_der(subrun::domain::TargetHost::Gemini)
+            .expect("gemini leaf");
+        let openai_pin = spki_pin_sha256_base64(&openai_leaf).expect("openai leaf pin");
+        let anthropic_pin = spki_pin_sha256_base64(&anthropic_leaf).expect("anthropic leaf pin");
+        let gemini_pin = spki_pin_sha256_base64(&gemini_leaf).expect("gemini leaf pin");
+        assert_eq!(openai_pin, anthropic_pin);
+        assert_eq!(openai_pin, gemini_pin);
+        assert_ne!(openai_pin, rust_pin, "leaf key must stay distinct from CA key");
     }
 }
 

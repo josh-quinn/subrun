@@ -17,7 +17,7 @@ use crate::bridge_transport::{BridgeTransportError, UnixTarget, wait_for_shutdow
 #[cfg(unix)]
 use crate::bridge_transport::{bind_unix_listener_checked, serve_unix_listener};
 use crate::config::{self, ConfigError};
-use crate::domain::{BackendError, BackendId, ToolBridgeMode};
+use crate::domain::{BackendError, BackendId, TargetHost, ToolBridgeMode};
 use crate::hooks::{self, HookArtifacts, HookError};
 use crate::proxy::ca::{CaBundlePaths, CaError, CertificateAuthority};
 use crate::proxy::diagnostics::TlsDiagnostics;
@@ -259,7 +259,8 @@ pub async fn run_exec(opts: ExecOptions) -> Result<i32, LauncherError> {
     };
 
     let electron_args = if opts.electron {
-        let pin = hooks::spki_pin_sha256_base64(ca.ca_cert_der())?;
+        let leaf_der = ca.leaf_cert_der(TargetHost::OpenAi)?;
+        let pin = hooks::spki_pin_sha256_base64(&leaf_der)?;
         hooks::build_electron_args(mitm_port, &pin, args)
     } else {
         Vec::new()

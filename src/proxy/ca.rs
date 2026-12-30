@@ -36,14 +36,21 @@ pub struct CaBundlePaths {
     pub merged_bundle_path: PathBuf,
 }
 
+#[derive(Clone)]
+struct CachedLeaf {
+    config: Arc<ServerConfig>,
+    cert_der: Vec<u8>,
+}
+
 /// Ephemeral in-memory root CA that mints and caches leaf TLS configs for allowlisted AI hosts.
 ///
 /// The CA private key never leaves process memory.
 pub struct CertificateAuthority {
     ca_cert: Certificate,
     ca_key: KeyPair,
+    leaf_key: KeyPair,
     ca_pem: String,
-    leaf_cache: Mutex<HashMap<TargetHost, Arc<ServerConfig>>>,
+    leaf_cache: Mutex<HashMap<TargetHost, CachedLeaf>>,
 }
 
 impl CertificateAuthority {
@@ -64,12 +71,14 @@ impl CertificateAuthority {
         params.use_authority_key_identifier_extension = true;
 
         let ca_key = KeyPair::generate()?;
+        let leaf_key = KeyPair::generate()?;
         let ca_cert = params.self_signed(&ca_key)?;
         let ca_pem = ca_cert.pem();
 
         Ok(Self {
             ca_cert,
             ca_key,
+            leaf_key,
             ca_pem,
             leaf_cache: Mutex::new(HashMap::new()),
         })
@@ -83,12 +92,24 @@ impl CertificateAuthority {
         self.ca_cert.der()
     }
 
+    /// Returns the DER-encoded leaf certificate for `host` (minting and caching on first use).
+    ///
+    /// All allowlisted hosts share the same ephemeral in-memory `leaf_key` so Chromium/Electron's
+    /// `--ignore-certificate-errors-spki-list=<leaf_spki>` matches every intercepted AI host.
+    pub fn leaf_cert_der(&self, host: TargetHost) -> Result<Vec<u8>, CaError> {
+        Ok(self.get_or_mint_leaf(host)?.cert_der)
+    }
+
     /// Returns a cached TLS `ServerConfig` for an allowlisted AI host, minting on first use.
     pub fn server_config_for(&self, host: TargetHost) -> Result<Arc<ServerConfig>, CaError> {
+        Ok(self.get_or_mint_leaf(host)?.config)
+    }
+
+    fn get_or_mint_leaf(&self, host: TargetHost) -> Result<CachedLeaf, CaError> {
         if let Ok(cache) = self.leaf_cache.lock()
             && let Some(existing) = cache.get(&host)
         {
-            return Ok(Arc::clone(existing));
+            return Ok(existing.clone());
         }
 
         let mut leaf_params = CertificateParams::new(vec![host.as_str().to_owned()])?;
@@ -100,11 +121,14 @@ impl CertificateAuthority {
         leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         leaf_params.use_authority_key_identifier_extension = true;
 
-        let leaf_key = KeyPair::generate()?;
-        let leaf_cert = leaf_params.signed_by(&leaf_key, &self.ca_cert, &self.ca_key)?;
+        let leaf_cert = leaf_params.signed_by(&self.leaf_key, &self.ca_cert, &self.ca_key)?;
+        let cert_der = leaf_cert.der().to_vec();
 
-        let cert_chain = vec![CertificateDer::from(leaf_cert.der().to_vec())];
-        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+        let cert_chain = vec![
+            CertificateDer::from(cert_der.clone()),
+            CertificateDer::from(self.ca_cert.der().to_vec()),
+        ];
+        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.leaf_key.serialize_der()));
 
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -114,11 +138,14 @@ impl CertificateAuthority {
             .with_single_cert(cert_chain, key_der)?;
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
 
-        let config = Arc::new(config);
+        let entry = CachedLeaf {
+            config: Arc::new(config),
+            cert_der,
+        };
         if let Ok(mut cache) = self.leaf_cache.lock() {
-            cache.insert(host, Arc::clone(&config));
+            cache.insert(host, entry.clone());
         }
-        Ok(config)
+        Ok(entry)
     }
 
     /// Writes the public CA certificate and a merged system+ephemeral CA bundle into `dir`.
