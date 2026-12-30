@@ -267,6 +267,13 @@ test("returns 400 on malformed JSON, 404 on unknown routes/missing models, and 4
     assert.equal((await noModels.text()).includes(TEST_TOKEN), false);
 
     const oversizedStatus = await new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (value) => {
+        if (!done) {
+          done = true;
+          resolve(value);
+        }
+      };
       const req = http.request(
         {
           host: "127.0.0.1",
@@ -276,6 +283,7 @@ test("returns 400 on malformed JSON, 404 on unknown routes/missing models, and 4
           headers: {
             Authorization: `Bearer ${TEST_TOKEN}`,
             "Content-Type": "application/json",
+            Connection: "close",
           },
         },
         (res) => {
@@ -283,16 +291,37 @@ test("returns 400 on malformed JSON, 404 on unknown routes/missing models, and 4
           res.on("data", (chunk) => {
             body += chunk.toString("utf8");
           });
-          res.on("end", () => resolve({ status: res.statusCode, body }));
+          res.on("end", () => finish({ status: res.statusCode, body }));
+          res.on("error", (err) => {
+            if (!done) {
+              done = true;
+              reject(err);
+            }
+          });
         }
       );
-      req.on("error", () => {});
+      req.on("error", (err) => {
+        if (!done && err.code !== "EPIPE" && err.code !== "ECONNRESET") {
+          done = true;
+          reject(err);
+        }
+      });
       const chunk = Buffer.alloc(1024 * 1024, "a");
       const count = Math.ceil((MAX_BODY_BYTES + 1) / chunk.length);
-      for (let i = 0; i < count; i += 1) {
-        req.write(chunk);
-      }
-      req.end();
+      let i = 0;
+      const writeNext = () => {
+        while (!done && i < count) {
+          i += 1;
+          if (!req.write(chunk)) {
+            req.once("drain", writeNext);
+            return;
+          }
+        }
+        if (!done) {
+          req.end();
+        }
+      };
+      writeNext();
     });
     assert.equal(oversizedStatus.status, 413);
     assert.equal(oversizedStatus.body.includes(TEST_TOKEN), false);

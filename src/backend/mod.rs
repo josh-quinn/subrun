@@ -151,6 +151,28 @@ pub fn render_prompt_with_system(req: &CanonicalRequest, include_system: bool) -
     sections.join("\n\n")
 }
 
+/// Spawns a child process, briefly retrying on Linux `ETXTBSY` (`ExecutableFileBusy`)
+/// races that can occur when parallel threads fork while a newly written script is closing.
+pub(crate) async fn spawn_command_with_retry(
+    cmd: &mut tokio::process::Command,
+    backend: BackendId,
+) -> Result<tokio::process::Child, BackendError> {
+    const MAX_ATTEMPTS: usize = 6;
+    for attempt in 0..MAX_ATTEMPTS {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(source)
+                if source.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && attempt + 1 < MAX_ATTEMPTS =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+            Err(source) => return Err(BackendError::SpawnFailed { backend, source }),
+        }
+    }
+    unreachable!("loop returns on final attempt")
+}
+
 /// Emits canonical tool-call events with monotonic indices followed by `Usage` and `Done(ToolUse)`.
 pub(crate) async fn emit_tool_calls(
     tx: &mpsc::Sender<Result<CanonicalEvent, BackendError>>,

@@ -420,10 +420,7 @@ impl AcpProcess {
         } else {
             None
         };
-        let mut child = cmd.spawn().map_err(|source| BackendError::SpawnFailed {
-            backend: config.backend,
-            source,
-        })?;
+        let mut child = crate::backend::spawn_command_with_retry(&mut cmd, config.backend).await?;
 
         let stdin = child.stdin.take().ok_or_else(|| {
             BackendError::Protocol(format!("{} missing stdin pipe", config.backend))

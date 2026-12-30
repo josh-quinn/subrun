@@ -153,17 +153,14 @@ struct WarmClaudeProcess {
 impl WarmClaudeProcess {
     async fn spawn(program: &str, req: &CanonicalRequest) -> Result<Self, BackendError> {
         let args = build_claude_stream_json_args(req);
-        let mut child = Command::new(program)
-            .args(&args)
+        let mut cmd = Command::new(program);
+        cmd.args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|source| BackendError::SpawnFailed {
-                backend: BackendId::Claude,
-                source,
-            })?;
+            .kill_on_drop(true);
+        let mut child =
+            crate::backend::spawn_command_with_retry(&mut cmd, BackendId::Claude).await?;
 
         let stdin = child
             .stdin
@@ -728,17 +725,13 @@ async fn run_claude_attempt(
         &allowed_mcp_tools,
     );
 
-    let mut child = Command::new(program)
-        .args(&args)
+    let mut cmd = Command::new(program);
+    cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|source| BackendError::SpawnFailed {
-            backend: BackendId::Claude,
-            source,
-        })?;
+        .kill_on_drop(true);
+    let mut child = crate::backend::spawn_command_with_retry(&mut cmd, BackendId::Claude).await?;
 
     let stdout = child
         .stdout
