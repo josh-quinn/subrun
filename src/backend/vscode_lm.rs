@@ -208,8 +208,18 @@ impl VscodeLmBackend {
         let endpoint_url = endpoint_url.into();
         validate_loopback_url(&endpoint_url)
             .map_err(|e| BackendError::InvalidRequest(e.to_string()))?;
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10));
+        // Pin `localhost` directly to 127.0.0.1 to prevent DNS rebinding off-host.
+        if let Some(port) = extract_localhost_port(&endpoint_url) {
+            builder = builder.resolve(
+                "localhost",
+                std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            );
+        }
+        let client = builder
             .build()
             .map_err(|e| BackendError::Other(format!("failed to build HTTP client: {e}")))?;
         Ok(Self {
@@ -249,6 +259,11 @@ impl Backend for VscodeLmBackend {
     ) -> Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError> {
         let use_xml_bridge =
             self.tool_bridge == ToolBridgeMode::Xml && !req.effective_tools().is_empty();
+        let allowed_tool_names: Vec<String> = req
+            .effective_tools()
+            .into_iter()
+            .map(|t| t.name.clone())
+            .collect();
         let body = build_request_body(&req, self.tool_bridge);
         let mut request = self.client.post(&self.endpoint_url).json(&body);
         if let Some(token) = &self.bearer_token {
@@ -257,11 +272,20 @@ impl Backend for VscodeLmBackend {
         let resp = request
             .send()
             .await
-            .map_err(|e| BackendError::Other(format!("vscode-lm bridge request failed: {e}")))?;
+            .map_err(|_| BackendError::Other("vscode-lm bridge request failed".to_owned()))?;
 
         let status = resp.status();
         if !status.is_success() {
-            let body_text = resp.text().await.unwrap_or_default();
+            let mut err_bytes = Vec::new();
+            let mut err_stream = resp.bytes_stream();
+            while let Some(Ok(chunk)) = err_stream.next().await {
+                let remaining = 4096usize.saturating_sub(err_bytes.len());
+                if remaining == 0 {
+                    break;
+                }
+                err_bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            }
+            let body_text = String::from_utf8_lossy(&err_bytes).into_owned();
             return Err(BackendError::UpstreamStatus {
                 status: status.as_u16(),
                 body: body_text,
@@ -282,7 +306,8 @@ impl Backend for VscodeLmBackend {
                 .await
                 .map_err(|e| BackendError::Other(format!("failed reading bridge body: {e}")))?;
             tokio::spawn(async move {
-                let mut xml_parser = use_xml_bridge.then(XmlToolCallParser::new);
+                let mut xml_parser = use_xml_bridge
+                    .then(|| XmlToolCallParser::new().with_allowed_tools(allowed_tool_names));
                 match parse_openai_json_body(&text_body) {
                     Ok(events) => {
                         for event in events {
@@ -304,7 +329,8 @@ impl Backend for VscodeLmBackend {
             let mut raw_buf: Vec<u8> = Vec::new();
             let mut saw_done = false;
             let mut parser = OpenAiSseParser::default();
-            let mut xml_parser = use_xml_bridge.then(XmlToolCallParser::new);
+            let mut xml_parser = use_xml_bridge
+                .then(|| XmlToolCallParser::new().with_allowed_tools(allowed_tool_names));
 
             while let Some(chunk_res) = byte_stream.next().await {
                 let chunk = match chunk_res {
@@ -652,6 +678,28 @@ fn parse_openai_usage(u: &Value) -> Usage {
             .get("completion_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0),
+    }
+}
+
+fn extract_localhost_port(url: &str) -> Option<u16> {
+    let trimmed = url.trim();
+    let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
+        (80u16, r)
+    } else {
+        let r = trimmed.strip_prefix("https://")?;
+        (443u16, r)
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port_opt) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    match port_opt {
+        Some(p) => p.parse::<u16>().ok().filter(|&v| v > 0),
+        None => Some(default_port),
     }
 }
 

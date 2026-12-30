@@ -499,14 +499,32 @@ pub fn save_config_atomic(path: &Path, cfg: &SubrunConfig) -> Result<(), ConfigE
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
+        let existed = parent.exists();
+        if existed
+            && let Ok(meta) = fs::symlink_metadata(parent)
+            && meta.file_type().is_symlink()
+        {
+            return Err(ConfigError::Io {
+                path: parent.to_path_buf(),
+                source: std::io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "refusing to write config inside symlinked parent directory",
+                ),
+            });
+        }
         fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
             path: parent.to_path_buf(),
             source,
         })?;
         #[cfg(unix)]
-        {
+        if !existed {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|source| {
+                ConfigError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                }
+            })?;
         }
     }
 

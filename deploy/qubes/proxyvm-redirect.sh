@@ -84,8 +84,8 @@ if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port < 1 || port > 65535 )); then
   exit 1
 fi
 
-if [[ -z "$iface" || ! "$iface" =~ ^[A-Za-z0-9_.+-]+$ ]]; then
-  echo "ERROR: invalid --iface '${iface}' (expected ^[A-Za-z0-9_.+-]+\$)" >&2
+if [[ -z "$iface" || ! "$iface" =~ ^[A-Za-z][A-Za-z0-9_.-]*\+?$ ]]; then
+  echo "ERROR: invalid --iface '${iface}' (expected ^[A-Za-z][A-Za-z0-9_.-]*+?\$)" >&2
   exit 1
 fi
 
@@ -152,6 +152,12 @@ table ip subrun_proxy {
         iifname "lo" tcp dport ${port} accept
         iifname "${nft_iface}" tcp dport ${port} accept
         tcp dport ${port} drop
+        iifname "${nft_iface}" udp dport 443 drop
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        iifname "${nft_iface}" udp dport 443 drop
     }
 }
 EOF
@@ -165,11 +171,13 @@ table ip6 subrun_proxy_v6 {
     chain forward {
         type filter hook forward priority filter; policy accept;
         iifname "${nft_iface}" tcp dport 443 drop
+        iifname "${nft_iface}" udp dport 443 drop
     }
 
     chain input {
         type filter hook input priority filter; policy accept;
         iifname "${nft_iface}" tcp dport 443 drop
+        iifname "${nft_iface}" udp dport 443 drop
     }
 }
 EOF
@@ -209,12 +217,23 @@ if [[ "$backend" == "nft" ]]; then
       if nft list table ip6 subrun_proxy_v6 >/dev/null 2>&1; then
         nft delete table ip6 subrun_proxy_v6
       fi
+      if nft list chain ip qubes custom-input >/dev/null 2>&1; then
+        while IFS= read -r handle; do
+          [[ -n "$handle" ]] && nft delete rule ip qubes custom-input handle "$handle" || true
+        done < <(nft -a list chain ip qubes custom-input | awk '/comment "subrun-proxy"/ {for (i=1; i<=NF; i++) if ($i=="handle") print $(i+1)}')
+      fi
     fi
   else
     if [[ "$dry_run" == "true" ]]; then
       emit_nft_apply
     else
       emit_nft_apply | nft -f -
+      if nft list chain ip qubes custom-input >/dev/null 2>&1; then
+        while IFS= read -r handle; do
+          [[ -n "$handle" ]] && nft delete rule ip qubes custom-input handle "$handle" || true
+        done < <(nft -a list chain ip qubes custom-input | awk '/comment "subrun-proxy"/ {for (i=1; i<=NF; i++) if ($i=="handle") print $(i+1)}')
+        nft add rule ip qubes custom-input iifname "${nft_iface}" tcp dport "${port}" accept comment '"subrun-proxy"'
+      fi
     fi
   fi
   exit 0
@@ -229,8 +248,11 @@ iptables -t nat -D PREROUTING -j SUBRUN_PROXY
 iptables -t nat -F SUBRUN_PROXY
 iptables -t nat -X SUBRUN_PROXY
 iptables -t filter -D INPUT -j SUBRUN_PROXY_IN
+iptables -t filter -D FORWARD -j SUBRUN_PROXY_FWD
 iptables -t filter -F SUBRUN_PROXY_IN
 iptables -t filter -X SUBRUN_PROXY_IN
+iptables -t filter -F SUBRUN_PROXY_FWD
+iptables -t filter -X SUBRUN_PROXY_FWD
 EOF
     if [[ "$ipv6_mode" == "drop" ]]; then
       cat <<'EOF'
@@ -255,6 +277,14 @@ EOF
     if iptables -t filter -L SUBRUN_PROXY_IN >/dev/null 2>&1; then
       iptables -t filter -F SUBRUN_PROXY_IN
       iptables -t filter -X SUBRUN_PROXY_IN
+    fi
+
+    while iptables -t filter -C FORWARD -j SUBRUN_PROXY_FWD >/dev/null 2>&1; do
+      iptables -t filter -D FORWARD -j SUBRUN_PROXY_FWD
+    done
+    if iptables -t filter -L SUBRUN_PROXY_FWD >/dev/null 2>&1; then
+      iptables -t filter -F SUBRUN_PROXY_FWD
+      iptables -t filter -X SUBRUN_PROXY_FWD
     fi
 
     if command -v ip6tables >/dev/null 2>&1; then
@@ -284,11 +314,17 @@ if [[ "$dry_run" == "true" ]]; then
   run_cmd iptables -t filter -A SUBRUN_PROXY_IN -i lo -p tcp --dport "$port" -j ACCEPT
   run_cmd iptables -t filter -A SUBRUN_PROXY_IN -i "$iface" -p tcp --dport "$port" -j ACCEPT
   run_cmd iptables -t filter -A SUBRUN_PROXY_IN -p tcp --dport "$port" -j DROP
+  run_cmd iptables -t filter -A SUBRUN_PROXY_IN -i "$iface" -p udp --dport 443 -j DROP
   run_cmd iptables -t filter -C INPUT -j SUBRUN_PROXY_IN '||' iptables -t filter -I INPUT 1 -j SUBRUN_PROXY_IN
+  run_cmd iptables -t filter -N SUBRUN_PROXY_FWD
+  run_cmd iptables -t filter -F SUBRUN_PROXY_FWD
+  run_cmd iptables -t filter -A SUBRUN_PROXY_FWD -i "$iface" -p udp --dport 443 -j DROP
+  run_cmd iptables -t filter -C FORWARD -j SUBRUN_PROXY_FWD '||' iptables -t filter -I FORWARD 1 -j SUBRUN_PROXY_FWD
   if [[ "$ipv6_mode" == "drop" ]]; then
     run_cmd ip6tables -t filter -N SUBRUN_PROXY_V6
     run_cmd ip6tables -t filter -F SUBRUN_PROXY_V6
     run_cmd ip6tables -t filter -A SUBRUN_PROXY_V6 -i "$iface" -p tcp --dport 443 -j DROP
+    run_cmd ip6tables -t filter -A SUBRUN_PROXY_V6 -i "$iface" -p udp --dport 443 -j DROP
     run_cmd ip6tables -t filter -C FORWARD -j SUBRUN_PROXY_V6 '||' ip6tables -t filter -I FORWARD 1 -j SUBRUN_PROXY_V6
     run_cmd ip6tables -t filter -C INPUT -j SUBRUN_PROXY_V6 '||' ip6tables -t filter -I INPUT 1 -j SUBRUN_PROXY_V6
   fi
@@ -305,8 +341,16 @@ else
   iptables -t filter -A SUBRUN_PROXY_IN -i lo -p tcp --dport "$port" -j ACCEPT
   iptables -t filter -A SUBRUN_PROXY_IN -i "$iface" -p tcp --dport "$port" -j ACCEPT
   iptables -t filter -A SUBRUN_PROXY_IN -p tcp --dport "$port" -j DROP
+  iptables -t filter -A SUBRUN_PROXY_IN -i "$iface" -p udp --dport 443 -j DROP
   if ! iptables -t filter -C INPUT -j SUBRUN_PROXY_IN >/dev/null 2>&1; then
     iptables -t filter -I INPUT 1 -j SUBRUN_PROXY_IN
+  fi
+
+  iptables -t filter -N SUBRUN_PROXY_FWD >/dev/null 2>&1 || true
+  iptables -t filter -F SUBRUN_PROXY_FWD
+  iptables -t filter -A SUBRUN_PROXY_FWD -i "$iface" -p udp --dport 443 -j DROP
+  if ! iptables -t filter -C FORWARD -j SUBRUN_PROXY_FWD >/dev/null 2>&1; then
+    iptables -t filter -I FORWARD 1 -j SUBRUN_PROXY_FWD
   fi
 
   if [[ "$ipv6_mode" == "drop" ]]; then
@@ -317,6 +361,7 @@ else
     ip6tables -t filter -N SUBRUN_PROXY_V6 >/dev/null 2>&1 || true
     ip6tables -t filter -F SUBRUN_PROXY_V6
     ip6tables -t filter -A SUBRUN_PROXY_V6 -i "$iface" -p tcp --dport 443 -j DROP
+    ip6tables -t filter -A SUBRUN_PROXY_V6 -i "$iface" -p udp --dport 443 -j DROP
     if ! ip6tables -t filter -C FORWARD -j SUBRUN_PROXY_V6 >/dev/null 2>&1; then
       ip6tables -t filter -I FORWARD 1 -j SUBRUN_PROXY_V6
     fi

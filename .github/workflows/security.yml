@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
@@ -46,9 +48,11 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           status=0
+          git show "$BASE:.githooks/commit-msg" > "$RUNNER_TEMP/commit-msg"
+          chmod +x "$RUNNER_TEMP/commit-msg"
           for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
             git log -1 --format=%B "$c" > "$RUNNER_TEMP/msg"
-            .githooks/commit-msg "$RUNNER_TEMP/msg" || { echo "::error::commit $c"; status=1; }
+            "$RUNNER_TEMP/commit-msg" "$RUNNER_TEMP/msg" || { echo "::error::commit $c"; status=1; }
           done
           exit "$status"
 

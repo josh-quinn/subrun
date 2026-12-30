@@ -95,6 +95,7 @@ pub fn build_rootless_exec_plan(
         ("OPENAI_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
         ("ANTHROPIC_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
         ("GEMINI_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
+        ("GOOGLE_API_KEY".to_owned(), DUMMY_API_KEY.to_owned()),
         ("HTTPS_PROXY".to_owned(), proxy_url.clone()),
         ("HTTP_PROXY".to_owned(), proxy_url),
         ("NO_PROXY".to_owned(), "127.0.0.1,localhost".to_owned()),

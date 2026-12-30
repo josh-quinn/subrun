@@ -62,7 +62,7 @@ impl AcpConfig {
                 ("COPILOT_PLUGIN_DIR_ONLY".to_owned(), "true".to_owned()),
                 ("COPILOT_AUTO_UPDATE".to_owned(), "false".to_owned()),
             ],
-            isolate_copilot_home: cfg!(target_os = "macos"),
+            isolate_copilot_home: true,
             cwd: PathBuf::from("/tmp"),
             tool_bridge: ToolBridgeMode::Auto,
             capture_grace: DEFAULT_MCP_CAPTURE_GRACE,
@@ -90,7 +90,12 @@ impl AcpConfig {
         Self {
             backend: BackendId::CodexAcp,
             program: "codex-acp".to_owned(),
-            args: Vec::new(),
+            args: vec![
+                "-c".to_owned(),
+                "approval_policy=\"untrusted\"".to_owned(),
+                "-c".to_owned(),
+                "sandbox_mode=\"read-only\"".to_owned(),
+            ],
             env: Vec::new(),
             isolate_copilot_home: false,
             cwd: PathBuf::from("/tmp"),
@@ -537,7 +542,10 @@ impl AcpProcess {
         }))
         .await?;
 
-        self.await_response(backend, id).await.map(|_| ())
+        tokio::time::timeout(Duration::from_secs(15), self.await_response(backend, id))
+            .await
+            .map_err(|_| BackendError::Protocol(format!("{backend} initialize timed out")))?
+            .map(|_| ())
     }
 
     async fn new_session(
@@ -555,7 +563,14 @@ impl AcpProcess {
         }))
         .await?;
 
-        let result = self.await_response(config.backend, id).await?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.await_response(config.backend, id),
+        )
+        .await
+        .map_err(|_| {
+            BackendError::Protocol(format!("{} session/new timed out", config.backend))
+        })??;
         result
             .get("sessionId")
             .and_then(Value::as_str)
@@ -956,7 +971,14 @@ async fn run_cached_acp_turn(
         let delta_prompt = render_delta_prompt(&cmd.req.messages[matched.delta_start..]);
         let delta_images = collect_message_images(&cmd.req.messages[matched.delta_start..]);
         let mut assistant_text = String::new();
-        let mut xml_parser = use_xml.then(XmlToolCallParser::new);
+        let mut xml_parser = use_xml.then(|| {
+            XmlToolCallParser::new().with_allowed_tools(
+                cmd.req
+                    .effective_tools()
+                    .into_iter()
+                    .map(|t| t.name.clone()),
+            )
+        });
         let bridge = match xml_parser.as_mut() {
             Some(xp) => PromptBridge::Xml(xp),
             None => PromptBridge::None,
@@ -1012,7 +1034,14 @@ async fn run_cached_acp_turn(
     let session_id = ensure_session(config, process, session_cache, None, true).await?;
     let all_images = collect_message_images(&cmd.req.messages);
     let mut assistant_text = String::new();
-    let mut xml_parser = use_xml.then(XmlToolCallParser::new);
+    let mut xml_parser = use_xml.then(|| {
+        XmlToolCallParser::new().with_allowed_tools(
+            cmd.req
+                .effective_tools()
+                .into_iter()
+                .map(|t| t.name.clone()),
+        )
+    });
     let bridge = match xml_parser.as_mut() {
         Some(xp) => PromptBridge::Xml(xp),
         None => PromptBridge::None,

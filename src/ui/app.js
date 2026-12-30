@@ -1,14 +1,16 @@
 (() => {
-  const qs = new URLSearchParams(window.location.search);
-  let token = qs.get("token") || sessionStorage.getItem("subrun_ui_token") || "";
-  if (qs.has("token")) {
-    sessionStorage.setItem("subrun_ui_token", token);
-    window.history.replaceState({}, "", window.location.pathname);
+  const hashRaw = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "";
+  const hashParams = new URLSearchParams(hashRaw);
+  const hashToken = (hashParams.get("token") || "").trim();
+  if (hashParams.has("token")) {
+    window.history.replaceState({}, "", window.location.pathname + window.location.search);
   }
+  let token = hashToken || sessionStorage.getItem("subrun_ui_token") || "";
 
   let requests = [];
   let pingResults = {};
-  let eventSource = null;
+  let eventAbortController = null;
+  let eventReconnectTimer = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -42,7 +44,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function barClass(pct, shed) {
@@ -178,8 +181,10 @@
       renderPool(st.pool);
       renderTls(st.tls_diagnostics);
       renderRequests();
+      return true;
     } catch (err) {
       setStatus("poolMsg", err.message, true);
+      return false;
     }
   }
 
@@ -229,43 +234,103 @@
     }
   }
 
-  function connectEvents() {
-    if (eventSource) eventSource.close();
-    if (!token) {
-      showAuthBanner(true);
-      return;
+  function handleSseMessage(rawData) {
+    try {
+      const msg = JSON.parse(rawData);
+      if (msg.type === "request_started") {
+        requests.push(Object.assign({ pending: true }, msg));
+        if (requests.length > 200) requests.shift();
+        $("kpiReqs").textContent = String(Number($("kpiReqs").textContent || "0") + 1);
+        $("kpiActive").textContent = String(Number($("kpiActive").textContent || "0") + 1);
+        renderRequests();
+      } else if (msg.type === "request_completed") {
+        const idx = requests.findIndex((r) => r.id === msg.id);
+        if (idx >= 0) requests[idx] = msg;
+        else requests.push(msg);
+        if (requests.length > 200) requests.shift();
+        loadState();
+      } else if (msg.type === "pool_updated") {
+        renderPool(msg);
+      } else if (msg.type === "tls_failure" || msg.type === "lagged") {
+        loadState();
+      }
+    } catch (_) {}
+  }
+
+  function disconnectEvents() {
+    if (eventReconnectTimer) {
+      clearTimeout(eventReconnectTimer);
+      eventReconnectTimer = null;
     }
-    eventSource = new EventSource(`/api/ui/events?token=${encodeURIComponent(token)}`);
-    eventSource.onopen = () => {
+    if (eventAbortController) {
+      eventAbortController.abort();
+      eventAbortController = null;
+    }
+  }
+
+  async function connectEvents() {
+    disconnectEvents();
+    const controller = new AbortController();
+    eventAbortController = controller;
+
+    try {
+      const resp = await fetch("/api/ui/events", {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "text/event-stream",
+        },
+        signal: controller.signal,
+      });
+
+      if (resp.status === 401) {
+        showAuthBanner(true);
+        $("sseDot").className = "dot warn";
+        $("sseText").textContent = "unauthorized";
+        return;
+      }
+      if (!resp.ok || !resp.body) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+
       $("sseDot").className = "dot ok";
       $("sseText").textContent = "live";
-    };
-    eventSource.onerror = () => {
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (!controller.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const dataLines = frame
+            .split("\n")
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trimStart());
+          if (dataLines.length > 0) {
+            handleSseMessage(dataLines.join("\n"));
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } catch (_) {
+      if (controller.signal.aborted) {
+        return;
+      }
+    }
+
+    if (!controller.signal.aborted) {
       $("sseDot").className = "dot warn";
       $("sseText").textContent = "reconnecting";
-    };
-    eventSource.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "request_started") {
-          requests.push(Object.assign({ pending: true }, msg));
-          if (requests.length > 200) requests.shift();
-          $("kpiReqs").textContent = String(Number($("kpiReqs").textContent || "0") + 1);
-          $("kpiActive").textContent = String(Number($("kpiActive").textContent || "0") + 1);
-          renderRequests();
-        } else if (msg.type === "request_completed") {
-          const idx = requests.findIndex((r) => r.id === msg.id);
-          if (idx >= 0) requests[idx] = msg;
-          else requests.push(msg);
-          if (requests.length > 200) requests.shift();
-          loadState();
-        } else if (msg.type === "pool_updated") {
-          renderPool(msg);
-        } else if (msg.type === "tls_failure" || msg.type === "lagged") {
-          loadState();
-        }
-      } catch (_) {}
-    };
+      eventReconnectTimer = setTimeout(() => {
+        connectEvents();
+      }, 2000);
+    }
   }
 
   $("poolList").addEventListener("click", async (ev) => {
@@ -365,15 +430,21 @@
     }
   });
 
+  async function startAuthenticatedSession() {
+    const ok = await loadState();
+    if (!ok) {
+      disconnectEvents();
+      return;
+    }
+    sessionStorage.setItem("subrun_ui_token", token);
+    await loadConfig();
+    connectEvents();
+  }
+
   $("tokenSaveBtn").addEventListener("click", () => {
     token = $("tokenInput").value.trim();
-    sessionStorage.setItem("subrun_ui_token", token);
-    loadState();
-    loadConfig();
-    connectEvents();
+    startAuthenticatedSession();
   });
 
-  loadState();
-  loadConfig();
-  connectEvents();
+  startAuthenticatedSession();
 })();

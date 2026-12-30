@@ -48,6 +48,9 @@ struct PartialToolCall {
     arguments_json: String,
 }
 
+const MAX_RESPONSE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TOOL_CALLS_COLLECTED: usize = 128;
+
 /// Drains a backend event channel into a [`CollectedResponse`].
 pub async fn collect_non_streaming(
     mut rx: mpsc::Receiver<Result<CanonicalEvent, BackendError>>,
@@ -62,9 +65,27 @@ pub async fn collect_non_streaming(
     while let Some(item) = rx.recv().await {
         match item? {
             CanonicalEvent::BackendSelected(backend) => selected_backend = Some(backend),
-            CanonicalEvent::TextDelta(delta) => text.push_str(&delta),
-            CanonicalEvent::ReasoningSignature(sig) => reasoning_signatures.push(sig),
+            CanonicalEvent::TextDelta(delta) => {
+                if text.len().saturating_add(delta.len()) > MAX_RESPONSE_BUFFER_BYTES {
+                    return Err(BackendError::Protocol(format!(
+                        "response text exceeded {MAX_RESPONSE_BUFFER_BYTES} byte buffer limit"
+                    )));
+                }
+                text.push_str(&delta);
+            }
+            CanonicalEvent::ReasoningSignature(sig) => {
+                if reasoning_signatures.len()
+                    < crate::protocol::reasoning_vault::MAX_SIGNATURES_PER_RESPONSE
+                {
+                    reasoning_signatures.push(sig);
+                }
+            }
             CanonicalEvent::ToolCallStart { index, id, name } => {
+                if !partials.contains_key(&index) && partials.len() >= MAX_TOOL_CALLS_COLLECTED {
+                    return Err(BackendError::Protocol(format!(
+                        "tool calls exceeded maximum of {MAX_TOOL_CALLS_COLLECTED}"
+                    )));
+                }
                 partials.insert(
                     index,
                     PartialToolCall {

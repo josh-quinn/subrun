@@ -148,6 +148,34 @@ impl fmt::Display for ToolBridgeMode {
     }
 }
 
+/// Maximum length of a canonical tool name.
+pub const MAX_TOOL_NAME_LEN: usize = 64;
+
+/// Validates that a caller-supplied tool name matches `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`,
+/// preventing CLI option or `--allowedTools` comma-list injection across host backends.
+pub fn validate_tool_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > MAX_TOOL_NAME_LEN {
+        return Err(format!(
+            "tool name must be 1..={MAX_TOOL_NAME_LEN} ASCII identifier characters"
+        ));
+    }
+    let bytes = name.as_bytes();
+    if !(bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_') {
+        return Err(format!(
+            "tool name '{name}' must start with an ASCII letter, digit, or underscore"
+        ));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err(format!(
+            "tool name '{name}' contains disallowed characters (allowed: A-Z, a-z, 0-9, '_', '-', '.')"
+        ));
+    }
+    Ok(())
+}
+
 /// Canonical definition of a caller-supplied tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolDefinition {

@@ -378,6 +378,7 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
         .clone()
         .or_else(|| loaded_cfg.as_ref().and_then(|c| c.vscode_lm.url.clone()))
         .unwrap_or_else(|| DEFAULT_VSCODE_LM_URL.to_owned());
+    config::validate_loopback_url(&effective_vscode_lm_url)?;
     let effective_vscode_lm_token = resolve_vscode_lm_token(
         opts.vscode_lm_token.clone(),
         std::env::var("SUBRUN_VSCODE_LM_TOKEN").ok(),
@@ -445,7 +446,7 @@ pub async fn run_serve(opts: ServeOptions) -> Result<i32, LauncherError> {
 
     let ui_url = ui_listener_and_token
         .as_ref()
-        .map(|(_, addr, token)| format!("http://{addr}/?token={token}"));
+        .map(|(_, addr, token)| format!("http://{addr}/#token={token}"));
 
     print_serve_instructions(
         &backend,

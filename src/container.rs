@@ -25,13 +25,65 @@ pub const SIDECAR_READY_MARKER: &str = "SUBRUN_SIDECAR_READY";
 
 const PROTECTED_API_KEYS: &[&str] = &[
     "OPENAI_API_KEY",
+    "OPENAI_ADMIN_KEY",
     "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "CODEX_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "COPILOT_GITHUB_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
 ];
 
-const SENSITIVE_HOME_SUBDIRS: &[&str] =
-    &[".claude", ".copilot", ".gemini", ".aws", ".ssh", ".config"];
+const PROTECTED_PROXY_ENV_KEYS: &[&str] = &[
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "OPENAI_BASE_URL",
+    "ANTHROPIC_BASE_URL",
+    "GOOGLE_GEMINI_BASE_URL",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+];
+
+const SENSITIVE_HOME_SUBDIRS: &[&str] = &[
+    ".claude",
+    ".claude.json",
+    ".copilot",
+    ".gemini",
+    ".codex",
+    ".aws",
+    ".ssh",
+    ".config",
+    ".docker",
+    ".kube",
+    ".gnupg",
+    ".netrc",
+    ".git-credentials",
+];
+
+const ALLOWED_BOOL_LONG_FLAGS: &[&str] = &[
+    "--rm",
+    "--interactive",
+    "--tty",
+    "--init",
+    "--read-only",
+    "--sig-proxy",
+    "--detach",
+    "--oom-kill-disable",
+    "--disable-content-trust",
+];
 
 const VALUE_TAKING_LONG_FLAGS: &[&str] = &[
     "--env",
@@ -54,8 +106,16 @@ const VALUE_TAKING_LONG_FLAGS: &[&str] = &[
     "--pull",
     "--restart",
     "--memory",
+    "--memory-swap",
+    "--memory-reservation",
     "--cpus",
+    "--cpu-shares",
+    "--cpuset-cpus",
+    "--pids-limit",
+    "--shm-size",
     "--dns",
+    "--dns-opt",
+    "--dns-search",
     "--tmpfs",
     "--device",
     "--gpus",
@@ -63,17 +123,49 @@ const VALUE_TAKING_LONG_FLAGS: &[&str] = &[
     "--pid",
     "--uts",
     "--userns",
+    "--cgroupns",
+    "--volumes-from",
+    "--runtime",
+    "--group-add",
+    "--cidfile",
+    "--expose",
+    "--attach",
+    "--link",
+    "--ip",
+    "--ip6",
+    "--mac-address",
+    "--label-file",
+    "--isolation",
+    "--annotation",
+    "--storage-opt",
+    "--volume-driver",
     "--security-opt",
     "--log-driver",
     "--log-opt",
     "--stop-signal",
     "--stop-timeout",
     "--health-cmd",
+    "--health-interval",
+    "--health-retries",
+    "--health-timeout",
     "--ulimit",
     "--sysctl",
 ];
 
-const VALUE_TAKING_SHORT_FLAGS: &[char] = &['e', 'v', 'u', 'w', 'p', 'l', 'h', 'm'];
+const VALUE_TAKING_SHORT_FLAGS: &[char] = &['e', 'v', 'u', 'w', 'p', 'l', 'h', 'm', 'a', 'c'];
+
+const FORBIDDEN_HOST_ESCAPE_LONG_FLAGS: &[&str] = &[
+    "--pid",
+    "--ipc",
+    "--uts",
+    "--userns",
+    "--cgroupns",
+    "--volumes-from",
+    "--device",
+    "--sysctl",
+    "--gpus",
+    "--runtime",
+];
 
 const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const SIDECAR_POLL_INTERVAL: Duration = Duration::from_millis(150);
@@ -218,8 +310,10 @@ pub fn build_sidecar_script(transparent_port: u16) -> String {
            exit 1\n\
          fi\n\
          iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination \"${{host_ip}}:{transparent_port}\"\n\
+         iptables -A OUTPUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || iptables -A OUTPUT -p udp --dport 443 -j DROP 2>/dev/null || true\n\
          if command -v ip6tables >/dev/null 2>&1; then\n\
            ip6tables -A OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset 2>/dev/null || ip6tables -A OUTPUT -p tcp --dport 443 -j DROP 2>/dev/null || true\n\
+           ip6tables -A OUTPUT -p udp --dport 443 -j REJECT 2>/dev/null || ip6tables -A OUTPUT -p udp --dport 443 -j DROP 2>/dev/null || true\n\
          fi\n\
          trap 'exit 0' INT TERM\n\
          echo \"{SIDECAR_READY_MARKER}\"\n\
@@ -267,12 +361,28 @@ pub fn validate_target_docker_args(
             PreImageFlag::Privileged => {
                 return Err(ContainerError::ForbiddenArg("--privileged".to_owned()));
             }
-            PreImageFlag::CapAdd(cap) => {
-                let normalized = cap.trim().to_ascii_uppercase();
-                let bare = normalized.strip_prefix("CAP_").unwrap_or(&normalized);
-                if bare == "NET_ADMIN" || bare == "ALL" {
-                    return Err(ContainerError::ForbiddenArg(format!("--cap-add={cap}")));
+            PreImageFlag::Forbidden(raw) => {
+                return Err(ContainerError::ForbiddenArg(raw));
+            }
+            PreImageFlag::SecurityOpt(val) => {
+                let normalized = val.trim().to_ascii_lowercase();
+                if normalized != "no-new-privileges:true" && normalized != "no-new-privileges=true"
+                {
+                    return Err(ContainerError::ForbiddenArg(format!(
+                        "--security-opt={val}"
+                    )));
                 }
+            }
+            PreImageFlag::AddHost(val) => {
+                let host = val.split(':').next().unwrap_or("").trim();
+                if host.eq_ignore_ascii_case("host.docker.internal")
+                    || crate::domain::TargetHost::parse(host).is_some()
+                {
+                    return Err(ContainerError::ForbiddenArg(format!("--add-host={val}")));
+                }
+            }
+            PreImageFlag::CapAdd(cap) => {
+                return Err(ContainerError::ForbiddenArg(format!("--cap-add={cap}")));
             }
             PreImageFlag::Volume(spec) => {
                 if let Some(source) = parse_volume_source(&spec) {
@@ -280,12 +390,10 @@ pub fn validate_target_docker_args(
                 }
             }
             PreImageFlag::Mount(spec) => {
-                for pair in spec.split(',') {
-                    if let Some((key, value)) = pair.split_once('=') {
-                        let k = key.trim();
-                        if k == "source" || k == "src" {
-                            validate_mount_source(value.trim(), home_dir)?;
-                        }
+                let fields = parse_csv_mount_fields(&spec)?;
+                for (k, v) in fields {
+                    if k == "source" || k == "src" {
+                        validate_mount_source(&v, home_dir)?;
                     }
                 }
             }
@@ -599,6 +707,9 @@ enum PreImageFlag {
     Network,
     Privileged,
     CapAdd(String),
+    SecurityOpt(String),
+    AddHost(String),
+    Forbidden(String),
     Volume(String),
     Mount(String),
     Name,
@@ -650,17 +761,32 @@ fn scan_pre_image_flags(docker_args: &[String], saw_image: &mut bool) -> Vec<Pre
                 }
                 "--privileged" => flags.push(PreImageFlag::Privileged),
                 "--cap-add" => flags.push(PreImageFlag::CapAdd(take_value(inline_val, &mut i))),
+                "--security-opt" => {
+                    flags.push(PreImageFlag::SecurityOpt(take_value(inline_val, &mut i)))
+                }
+                "--add-host" => flags.push(PreImageFlag::AddHost(take_value(inline_val, &mut i))),
                 "--volume" => flags.push(PreImageFlag::Volume(take_value(inline_val, &mut i))),
                 "--mount" => flags.push(PreImageFlag::Mount(take_value(inline_val, &mut i))),
                 "--name" => {
                     let _ = take_value(inline_val, &mut i);
                     flags.push(PreImageFlag::Name);
                 }
-                _ => {
-                    if inline_val.is_none() && VALUE_TAKING_LONG_FLAGS.contains(&name) {
+                other if FORBIDDEN_HOST_ESCAPE_LONG_FLAGS.contains(&other) => {
+                    let _ = take_value(inline_val, &mut i);
+                    flags.push(PreImageFlag::Forbidden(other.to_owned()));
+                }
+                other => {
+                    if inline_val.is_none() && VALUE_TAKING_LONG_FLAGS.contains(&other) {
                         i += 1;
+                        flags.push(PreImageFlag::Other);
+                    } else if ALLOWED_BOOL_LONG_FLAGS.contains(&other)
+                        || (inline_val.is_some() && VALUE_TAKING_LONG_FLAGS.contains(&other))
+                    {
+                        flags.push(PreImageFlag::Other);
+                    } else {
+                        // Fail closed on unrecognized docker run flags to prevent parser desync.
+                        flags.push(PreImageFlag::Forbidden(arg.clone()));
                     }
-                    flags.push(PreImageFlag::Other);
                 }
             }
             i += 1;
@@ -689,7 +815,11 @@ fn scan_pre_image_flags(docker_args: &[String], saw_image: &mut bool) -> Vec<Pre
                 }
                 break;
             }
-            flags.push(PreImageFlag::Other);
+            if matches!(ch, 'i' | 't' | 'd' | 'P') {
+                flags.push(PreImageFlag::Other);
+            } else {
+                flags.push(PreImageFlag::Forbidden(format!("-{ch}")));
+            }
         }
         i += 1;
     }
@@ -697,26 +827,91 @@ fn scan_pre_image_flags(docker_args: &[String], saw_image: &mut bool) -> Vec<Pre
     flags
 }
 
+fn is_protected_api_key(key: &str) -> bool {
+    PROTECTED_API_KEYS
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(key))
+}
+
+fn is_protected_proxy_env_key(key: &str) -> bool {
+    PROTECTED_PROXY_ENV_KEYS
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(key))
+}
+
 fn validate_env_spec(spec: &str) -> Result<(), ContainerError> {
     if let Some((key, val)) = spec.split_once('=') {
-        if PROTECTED_API_KEYS.contains(&key) && val != DUMMY_API_KEY {
+        if is_protected_api_key(key) && val != DUMMY_API_KEY {
             return Err(ContainerError::ForbiddenArg(format!(
                 "-e {key}=<non-dummy>"
             )));
         }
-    } else if PROTECTED_API_KEYS.contains(&spec) {
+        if is_protected_proxy_env_key(key) {
+            return Err(ContainerError::ForbiddenArg(format!("-e {key}=<override>")));
+        }
+    } else if is_protected_api_key(spec) || is_protected_proxy_env_key(spec) {
         return Err(ContainerError::ForbiddenArg(format!("-e {spec}")));
     }
     Ok(())
+}
+
+/// Parses Docker `--mount` RFC-4180 CSV `key=value` entries, stripping enclosing quotes.
+fn parse_csv_mount_fields(spec: &str) -> Result<Vec<(String, String)>, ContainerError> {
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = spec.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == ',' {
+            fields.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+    }
+    if in_quotes {
+        return Err(ContainerError::ForbiddenMount(format!(
+            "unterminated quote in --mount spec: {spec}"
+        )));
+    }
+    fields.push(cur);
+
+    let mut pairs = Vec::with_capacity(fields.len());
+    for entry in fields {
+        if let Some((k, v)) = entry.split_once('=') {
+            pairs.push((k.trim().to_ascii_lowercase(), v.trim().to_owned()));
+        }
+    }
+    Ok(pairs)
 }
 
 fn parse_volume_source(spec: &str) -> Option<&str> {
     spec.split_once(':').map(|(src, _)| src)
 }
 
+fn is_docker_named_volume(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains('/')
+        && !s.starts_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
 fn validate_mount_source(raw_source: &str, home_dir: Option<&Path>) -> Result<(), ContainerError> {
-    let trimmed = raw_source.trim();
-    if trimmed.is_empty() {
+    let trimmed = raw_source.trim().trim_matches('"');
+    if trimmed.is_empty() || is_docker_named_volume(trimmed) {
         return Ok(());
     }
 
@@ -728,7 +923,7 @@ fn validate_mount_source(raw_source: &str, home_dir: Option<&Path>) -> Result<()
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             if let Some(home) = home_dir {
                 let expanded = format!("{}/{rest}", home.to_string_lossy());
-                return validate_abs_mount_path(
+                return validate_abs_mount_path_and_canonical(
                     &normalize_lexical_abs(&expanded),
                     raw_source,
                     home_dir,
@@ -744,9 +939,44 @@ fn validate_mount_source(raw_source: &str, home_dir: Option<&Path>) -> Result<()
 
     if trimmed.starts_with('/') {
         let normalized = normalize_lexical_abs(trimmed);
-        return validate_abs_mount_path(&normalized, raw_source, home_dir);
+        return validate_abs_mount_path_and_canonical(&normalized, raw_source, home_dir);
     }
 
+    // Relative host path (e.g. `.`, `..`, `./.ssh`, `subdir/file`): resolve against CWD and check.
+    if let Ok(cwd) = std::env::current_dir() {
+        let joined = cwd.join(trimmed);
+        let normalized = normalize_lexical_abs(&joined.to_string_lossy());
+        return validate_abs_mount_path_and_canonical(&normalized, raw_source, home_dir);
+    }
+
+    Err(ContainerError::ForbiddenMount(raw_source.to_owned()))
+}
+
+fn validate_abs_mount_path_and_canonical(
+    normalized: &str,
+    raw_source: &str,
+    home_dir: Option<&Path>,
+) -> Result<(), ContainerError> {
+    validate_abs_mount_path(normalized, raw_source, home_dir)?;
+    // Canonicalize the path (or nearest existing ancestor) to stop symlink escapes.
+    let mut probe = PathBuf::from(normalized);
+    let mut suffix_parts: Vec<std::ffi::OsString> = Vec::new();
+    while !probe.exists() {
+        let Some(name) = probe.file_name() else {
+            break;
+        };
+        suffix_parts.push(name.to_os_string());
+        if !probe.pop() {
+            break;
+        }
+    }
+    if let Ok(mut real) = std::fs::canonicalize(&probe) {
+        for part in suffix_parts.into_iter().rev() {
+            real.push(part);
+        }
+        let real_norm = normalize_lexical_abs(&real.to_string_lossy());
+        validate_abs_mount_path(&real_norm, raw_source, home_dir)?;
+    }
     Ok(())
 }
 
@@ -755,7 +985,28 @@ fn validate_abs_mount_path(
     raw_source: &str,
     home_dir: Option<&Path>,
 ) -> Result<(), ContainerError> {
-    if normalized == "/" {
+    const FORBIDDEN_SYSTEM_ROOTS: &[&str] = &[
+        "/",
+        "/etc",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/root",
+        "/var/run",
+        "/run",
+        "/private/var/run",
+        "/private/etc",
+    ];
+    for root in FORBIDDEN_SYSTEM_ROOTS {
+        if normalized == *root || (*root != "/" && is_descendant(normalized, root)) {
+            return Err(ContainerError::ForbiddenMount(raw_source.to_owned()));
+        }
+    }
+    // Reject mounting bare `/tmp` or `/private/tmp` (while permitting scoped subdirs like `/tmp/workspace`).
+    if matches!(normalized, "/tmp" | "/private/tmp") {
+        return Err(ContainerError::ForbiddenMount(raw_source.to_owned()));
+    }
+    if normalized.ends_with("/docker.sock") {
         return Err(ContainerError::ForbiddenMount(raw_source.to_owned()));
     }
 
@@ -775,9 +1026,13 @@ fn validate_abs_mount_path(
         }
     }
 
-    // Literal macOS `/Users` and `/Users/<user>` checks apply even without matching `HOME`.
-    let segs: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
-    if segs.first() == Some(&"Users") {
+    // Strip macOS APFS firmlink prefix `/System/Volumes/Data` before home-root checks.
+    let effective = normalized
+        .strip_prefix("/System/Volumes/Data")
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(normalized);
+    let segs: Vec<&str> = effective.split('/').filter(|s| !s.is_empty()).collect();
+    if matches!(segs.first(), Some(&"Users") | Some(&"home")) {
         if segs.len() <= 2 {
             return Err(ContainerError::ForbiddenMount(raw_source.to_owned()));
         }

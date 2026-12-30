@@ -300,6 +300,10 @@ fn validate_sni_hostname(raw: &[u8]) -> Result<String, &'static str> {
     if trimmed.is_empty() || trimmed.len() > MAX_DNS_NAME_LEN {
         return Err("invalid SNI hostname length");
     }
+    // RFC 6066 section 3 forbids literal IPv4/IPv6 addresses in the SNI host_name field.
+    if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        return Err("literal IP addresses are not valid SNI hostnames");
+    }
     for label in trimmed.split('.') {
         if label.is_empty() || label.len() > MAX_DNS_LABEL_LEN {
             return Err("invalid SNI hostname label");

@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -8,11 +8,15 @@ use crate::domain::{
     CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
     MAX_IMAGES_PER_REQUEST, OutputFormat, ReasoningSignature, ReasoningSignatureKind, StopReason,
     StreamTransitionError, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
-    validate_image_attachment,
+    validate_image_attachment, validate_tool_name,
 };
 use crate::protocol::ProtocolError;
-use crate::protocol::reasoning_vault::ReasoningVault;
+use crate::protocol::reasoning_vault::{MAX_SIGNATURE_BYTES, ReasoningVault};
 use crate::protocol::sse::{SseEncoder, format_sse_data};
+
+const MAX_CONTENTS_PER_REQUEST: usize = 512;
+const MAX_TOOLS_PER_REQUEST: usize = 256;
+const MAX_TOOL_CALLS_PER_TURN: usize = 128;
 
 /// Parsed Gemini model + streaming mode from `/v1beta/models/{model}:{action}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +80,11 @@ pub fn parse_gemini_request(
         return Err(ProtocolError::InvalidRequest(
             "Gemini contents array must not be empty".to_owned(),
         ));
+    }
+    if raw.contents.len() > MAX_CONTENTS_PER_REQUEST {
+        return Err(ProtocolError::InvalidRequest(format!(
+            "Gemini contents exceeds maximum of {MAX_CONTENTS_PER_REQUEST}"
+        )));
     }
 
     let system = extract_gemini_system(raw.system_instruction.as_ref());
@@ -160,6 +169,11 @@ pub fn parse_gemini_request(
                 .or_else(|| part.get("thought_signature"))
                 .and_then(Value::as_str)
             {
+                if sig_raw.len() > MAX_SIGNATURE_BYTES {
+                    return Err(ProtocolError::InvalidRequest(format!(
+                        "Gemini thoughtSignature exceeds {MAX_SIGNATURE_BYTES} byte limit"
+                    )));
+                }
                 let sig = vault.unseal(sig_raw).unwrap_or(ReasoningSignature {
                     kind: ReasoningSignatureKind::GeminiThoughtSignature,
                     data: sig_raw.to_owned(),
@@ -318,6 +332,12 @@ fn parse_gemini_tools(raw: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>, Pr
                         "Gemini functionDeclaration requires non-empty name".to_owned(),
                     )
                 })?;
+            validate_tool_name(name).map_err(ProtocolError::InvalidRequest)?;
+            if out.len() >= MAX_TOOLS_PER_REQUEST {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "Gemini tools exceeds maximum of {MAX_TOOLS_PER_REQUEST}"
+                )));
+            }
             let description = decl
                 .get("description")
                 .and_then(Value::as_str)
@@ -478,7 +498,7 @@ pub fn encode_gemini_non_streaming(
 /// Streaming encoder for Google Gemini `:streamGenerateContent` (both `?alt=sse` and JSON array).
 pub struct GeminiStreamEncoder {
     model: String,
-    pending_calls: Vec<(String, String, bool)>,
+    pending_calls: BTreeMap<usize, (String, String, bool)>,
     pending_sig: Option<String>,
     vault: Option<Arc<ReasoningVault>>,
     sse_mode: bool,
@@ -491,7 +511,7 @@ impl GeminiStreamEncoder {
     pub fn new(model: String) -> Self {
         Self {
             model,
-            pending_calls: Vec::new(),
+            pending_calls: BTreeMap::new(),
             pending_sig: None,
             vault: None,
             sse_mode: true,
@@ -524,7 +544,7 @@ impl GeminiStreamEncoder {
     fn flush_pending_calls(&mut self) -> Vec<String> {
         let mut frames = Vec::new();
         let pending = std::mem::take(&mut self.pending_calls);
-        for (name, raw_args, emitted) in pending {
+        for (_, (name, raw_args, emitted)) in pending {
             if emitted || name.is_empty() {
                 continue;
             }
@@ -643,24 +663,26 @@ impl SseEncoder for GeminiStreamEncoder {
                 Ok(Vec::new())
             }
             CanonicalEvent::ToolCallStart { index, name, .. } => {
-                while self.pending_calls.len() <= index {
-                    self.pending_calls
-                        .push((String::new(), String::new(), false));
+                if !self.pending_calls.contains_key(&index)
+                    && self.pending_calls.len() >= MAX_TOOL_CALLS_PER_TURN
+                {
+                    return Ok(Vec::new());
                 }
-                self.pending_calls[index] = (name, String::new(), false);
+                self.pending_calls
+                    .insert(index, (name, String::new(), false));
                 Ok(Vec::new())
             }
             CanonicalEvent::ToolCallDelta {
                 index,
                 arguments_json,
             } => {
-                if let Some((_, buf, _)) = self.pending_calls.get_mut(index) {
+                if let Some((_, buf, _)) = self.pending_calls.get_mut(&index) {
                     buf.push_str(&arguments_json);
                 }
                 Ok(Vec::new())
             }
             CanonicalEvent::ToolCallEnd { index } => {
-                if let Some((name, raw_args, emitted)) = self.pending_calls.get_mut(index)
+                if let Some((name, raw_args, emitted)) = self.pending_calls.get_mut(&index)
                     && !*emitted
                 {
                     *emitted = true;

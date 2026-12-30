@@ -33,9 +33,10 @@ impl Default for XmlParserState {
 /// Pure, zero-IO streaming lookahead parser that extracts XML `<tool_call>` blocks
 /// without leaking partial or complete bridge tags into emitted `TextDelta` events.
 ///
-/// Tracks markdown fenced code blocks (`` ``` ``) so `<tool_call>` inside code examples
-/// passes through as text, and tracks JSON string literals inside `<tool_call>...</tool_call>`
-/// so literal `</tool_call>` substrings inside JSON string arguments do not terminate early.
+/// Tracks markdown fenced code blocks (`` ``` `` / `~~~` with exact opening length) and inline
+/// backtick code spans so `<tool_call>` inside code examples passes through as text, and tracks
+/// JSON string literals inside `<tool_call>...</tool_call>` so literal `</tool_call>` substrings
+/// inside JSON string arguments do not terminate early.
 ///
 /// Callers reading raw byte streams must decode valid UTF-8 chunks before calling [`Self::push`].
 #[derive(Debug)]
@@ -44,8 +45,11 @@ pub struct XmlToolCallParser {
     next_index: usize,
     allowed_tools: Option<BTreeSet<String>>,
     at_line_start: bool,
-    line_backticks: usize,
-    in_code_fence: bool,
+    line_fence_char: Option<char>,
+    line_fence_run: usize,
+    active_fence: Option<(char, usize)>,
+    fence_opened_this_line: bool,
+    in_inline_code: bool,
 }
 
 impl Default for XmlToolCallParser {
@@ -55,8 +59,11 @@ impl Default for XmlToolCallParser {
             next_index: 0,
             allowed_tools: None,
             at_line_start: true,
-            line_backticks: 0,
-            in_code_fence: false,
+            line_fence_char: None,
+            line_fence_run: 0,
+            active_fence: None,
+            fence_opened_this_line: false,
+            in_inline_code: false,
         }
     }
 }
@@ -86,28 +93,18 @@ impl XmlToolCallParser {
         for ch in chunk.chars() {
             match &mut self.state {
                 XmlParserState::Normal { pending_prefix } => {
-                    if self.in_code_fence {
-                        if !pending_prefix.is_empty() {
-                            normal_out.push_str(pending_prefix);
-                            pending_prefix.clear();
-                        }
-                        normal_out.push(ch);
-                        update_fence_state(
-                            &mut self.at_line_start,
-                            &mut self.line_backticks,
-                            &mut self.in_code_fence,
-                            ch,
-                        );
-                        continue;
-                    }
-                    update_fence_state(
+                    let was_protected = self.active_fence.is_some() || self.in_inline_code;
+                    update_markdown_code_state(
                         &mut self.at_line_start,
-                        &mut self.line_backticks,
-                        &mut self.in_code_fence,
+                        &mut self.line_fence_char,
+                        &mut self.line_fence_run,
+                        &mut self.active_fence,
+                        &mut self.fence_opened_this_line,
+                        &mut self.in_inline_code,
                         ch,
                     );
-                    if self.in_code_fence {
-                        // Just crossed the 3rd opening backtick; flush any pending prefix + this char.
+                    let is_protected = self.active_fence.is_some() || self.in_inline_code;
+                    if was_protected || is_protected {
                         if !pending_prefix.is_empty() {
                             normal_out.push_str(pending_prefix);
                             pending_prefix.clear();
@@ -213,32 +210,74 @@ impl XmlToolCallParser {
     }
 }
 
-fn update_fence_state(
+fn update_markdown_code_state(
     at_line_start: &mut bool,
-    line_backticks: &mut usize,
-    in_code_fence: &mut bool,
+    line_fence_char: &mut Option<char>,
+    line_fence_run: &mut usize,
+    active_fence: &mut Option<(char, usize)>,
+    fence_opened_this_line: &mut bool,
+    in_inline_code: &mut bool,
     ch: char,
 ) {
     if ch == '\n' {
+        if !*fence_opened_this_line
+            && let Some(fc) = *line_fence_char
+            && *line_fence_run >= 3
+            && let Some((open_ch, open_len)) = *active_fence
+            && open_ch == fc
+            && *line_fence_run >= open_len
+        {
+            *active_fence = None;
+        }
         *at_line_start = true;
-        *line_backticks = 0;
+        *line_fence_char = None;
+        *line_fence_run = 0;
+        *fence_opened_this_line = false;
         return;
     }
+
     if *at_line_start {
-        if ch == ' ' || ch == '\t' || ch == '\r' {
-            if *line_backticks == 0 {
-                return;
-            }
-        } else if ch == '`' {
-            *line_backticks += 1;
-            if *line_backticks == 3 {
-                *in_code_fence = !*in_code_fence;
-                *at_line_start = false;
+        if (ch == ' ' || ch == '\t' || ch == '\r') && *line_fence_run == 0 {
+            return;
+        }
+        if (ch == '`' || ch == '~') && (*line_fence_char.as_ref().unwrap_or(&ch) == ch) {
+            *line_fence_char = Some(ch);
+            *line_fence_run += 1;
+            if active_fence.is_none() && *line_fence_run >= 3 {
+                *active_fence = Some((ch, *line_fence_run));
+                *fence_opened_this_line = true;
+                *in_inline_code = false;
+            } else if *fence_opened_this_line
+                && let Some((open_ch, open_len)) = active_fence
+                && *open_ch == ch
+                && *line_fence_run > *open_len
+            {
+                *open_len = *line_fence_run;
             }
             return;
         }
+        if !*fence_opened_this_line
+            && let Some((open_ch, open_len)) = *active_fence
+            && *line_fence_char == Some(open_ch)
+            && *line_fence_run >= open_len
+            && (ch == ' ' || ch == '\t' || ch == '\r')
+        {
+            return;
+        }
+        if *line_fence_char == Some('`')
+            && *line_fence_run > 0
+            && *line_fence_run < 3
+            && active_fence.is_none()
+        {
+            *in_inline_code = !*in_inline_code;
+        }
         *at_line_start = false;
-        *line_backticks = 0;
+        *line_fence_char = None;
+        *line_fence_run = 0;
+    }
+
+    if active_fence.is_none() && ch == '`' {
+        *in_inline_code = !*in_inline_code;
     }
 }
 

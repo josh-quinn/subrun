@@ -32,6 +32,11 @@ if [[ -z "$ca_path" ]]; then
   exit 1
 fi
 
+if [[ -L "$ca_path" ]]; then
+  echo "ERROR: refusing symlink path '${ca_path}'" >&2
+  exit 1
+fi
+
 if [[ -d "$ca_path" ]]; then
   echo "ERROR: refusing directory path '${ca_path}'" >&2
   exit 1
@@ -47,14 +52,29 @@ if [[ ! -s "$ca_path" ]]; then
   exit 1
 fi
 
-if grep -qi 'PRIVATE KEY' "$ca_path"; then
+tmp_dir="$(mktemp -d)"
+chmod 0700 "$tmp_dir"
+trap 'rm -rf "$tmp_dir"' EXIT
+staged="${tmp_dir}/subrun-ca.pem"
+cp -- "$ca_path" "$staged"
+chmod 0600 "$staged"
+
+if grep -qi -- 'PRIVATE KEY' "$staged"; then
   echo "ERROR: refusing to install '${ca_path}': file contains PRIVATE KEY material" >&2
   exit 1
 fi
 
-if ! grep -q -- '-----BEGIN CERTIFICATE-----' "$ca_path"; then
-  echo "ERROR: refusing to install '${ca_path}': missing '-----BEGIN CERTIFICATE-----' marker" >&2
+cert_count="$(grep -c -- '-----BEGIN CERTIFICATE-----' "$staged" || true)"
+if [[ "$cert_count" -ne 1 ]]; then
+  echo "ERROR: refusing to install '${ca_path}': expected exactly 1 '-----BEGIN CERTIFICATE-----' block (found ${cert_count})" >&2
   exit 1
+fi
+
+if command -v openssl >/dev/null 2>&1; then
+  if ! openssl x509 -in "$staged" -noout >/dev/null 2>&1; then
+    echo "ERROR: refusing to install '${ca_path}': invalid X.509 certificate" >&2
+    exit 1
+  fi
 fi
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -65,15 +85,13 @@ fi
 if command -v update-ca-trust >/dev/null 2>&1; then
   dest="/etc/pki/ca-trust/source/anchors/subrun-ca.pem"
   mkdir -p "$(dirname "$dest")"
-  cp "$ca_path" "$dest"
-  chmod 0644 "$dest"
+  install -m 0644 -- "$staged" "$dest"
   update-ca-trust extract
   echo "Installed public subrun CA to ${dest} (update-ca-trust)"
 elif command -v update-ca-certificates >/dev/null 2>&1; then
   dest="/usr/local/share/ca-certificates/subrun-ca.crt"
   mkdir -p "$(dirname "$dest")"
-  cp "$ca_path" "$dest"
-  chmod 0644 "$dest"
+  install -m 0644 -- "$staged" "$dest"
   update-ca-certificates
   echo "Installed public subrun CA to ${dest} (update-ca-certificates)"
 else

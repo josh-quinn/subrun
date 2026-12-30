@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -11,6 +13,7 @@ use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use thiserror::Error;
 use tracing::warn;
+use uuid::Uuid;
 
 use crate::domain::TargetHost;
 
@@ -56,7 +59,10 @@ pub struct CertificateAuthority {
 impl CertificateAuthority {
     pub fn generate() -> Result<Self, CaError> {
         let mut params = CertificateParams::default();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        let now = SystemTime::now();
+        params.not_before = (now - Duration::from_secs(300)).into();
+        params.not_after = (now + Duration::from_secs(7 * 24 * 3600)).into();
         params
             .distinguished_name
             .push(DnType::CommonName, "subrun Local Ephemeral CA");
@@ -113,6 +119,9 @@ impl CertificateAuthority {
         }
 
         let mut leaf_params = CertificateParams::new(vec![host.as_str().to_owned()])?;
+        let now = SystemTime::now();
+        leaf_params.not_before = (now - Duration::from_secs(300)).into();
+        leaf_params.not_after = (now + Duration::from_secs(7 * 24 * 3600)).into();
         leaf_params
             .distinguished_name
             .push(DnType::CommonName, host.as_str());
@@ -193,11 +202,38 @@ fn read_system_ca_bundle() -> Option<String> {
 }
 
 fn write_public_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    fs::write(path, bytes)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent"))?;
+    let tmp_name = format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("subrun-ca"),
+        Uuid::new_v4().simple()
+    );
+    let tmp_path = parent.join(tmp_name);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o644))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o644);
     }
-    Ok(())
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o644))?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    fs::rename(&tmp_path, path)
 }

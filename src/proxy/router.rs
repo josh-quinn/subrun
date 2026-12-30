@@ -33,6 +33,7 @@ use crate::proxy::diagnostics::TlsDiagnostics;
 use crate::telemetry::{RequestTelemetryRecord, TelemetryHub, protocol_label, stop_reason_label};
 
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_JSON_NORMALIZE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
 struct AppState<B> {
     backend: Arc<B>,
@@ -114,6 +115,7 @@ pub fn build_router_with_telemetry<B: Backend + 'static>(
         )
         .route("/v1/models", get(handle_models::<B>))
         .route("/openai/v1/models", get(handle_models::<B>))
+        .layer(middleware::from_fn(reject_simple_csrf_content_types))
         .layer(middleware::from_fn(electron_origin_cors));
 
     api_routes
@@ -124,6 +126,90 @@ pub fn build_router_with_telemetry<B: Backend + 'static>(
 
 fn is_allowed_electron_origin(origin: &str) -> bool {
     origin.starts_with("vscode-file://") || origin.starts_with("app://")
+}
+
+/// Blocks browser `no-cors` simple-POST CSRF (`text/plain`, `application/x-www-form-urlencoded`,
+/// `multipart/form-data`) on JSON API routes while allowing `application/json` (and omitted CT for CLI clients).
+async fn reject_simple_csrf_content_types(req: Request, next: Next) -> Response {
+    if req.method() == Method::POST
+        && let Some(ct_val) = req.headers().get(header::CONTENT_TYPE)
+    {
+        let Ok(ct) = ct_val.to_str() else {
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(json!({ "error": { "message": "invalid Content-Type header", "type": "invalid_request_error" } })),
+            )
+                .into_response();
+        };
+        let mime = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !mime.is_empty() && mime != "application/json" && !mime.ends_with("+json") {
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(json!({ "error": { "message": "Content-Type must be application/json", "type": "invalid_request_error" } })),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
+}
+
+/// Redacts potential secret tokens and local home paths before returning or recording error summaries.
+pub fn sanitize_client_error_message(err: &BackendError) -> String {
+    match err {
+        BackendError::InvalidRequest(msg) => redact_sensitive_fragments(msg),
+        BackendError::RateLimited { retry_after_secs } => {
+            format!("all backends are rate-limited or in cooldown; retry after {retry_after_secs}s")
+        }
+        BackendError::UpstreamStatus { status, .. } => {
+            format!("upstream backend returned HTTP {status}")
+        }
+        BackendError::ProcessExited {
+            backend, status, ..
+        } => {
+            format!("{backend} backend exited unexpectedly (status {status:?})")
+        }
+        BackendError::SpawnFailed { backend, .. } => {
+            format!("failed to start {backend} backend")
+        }
+        BackendError::ChannelClosed => "backend event channel closed".to_owned(),
+        BackendError::Protocol(msg) => redact_sensitive_fragments(msg),
+        BackendError::Io(_) => "io error communicating with backend".to_owned(),
+        BackendError::Other(msg) => redact_sensitive_fragments(msg),
+    }
+}
+
+fn redact_sensitive_fragments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(256));
+    for token in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let lower = token.to_ascii_lowercase();
+        if lower.starts_with("sk-")
+            || lower.starts_with("aiza")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.starts_with("ghu_")
+            || lower.starts_with("ghs_")
+            || lower.starts_with("subrun-mcp-")
+            || lower.starts_with("bearer:")
+            || token.starts_with("/Users/")
+            || token.starts_with("/home/")
+        {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(token);
+        }
+        if out.len() >= 256 {
+            break;
+        }
+    }
+    out
 }
 
 async fn electron_origin_cors(req: Request, next: Next) -> Response {
@@ -604,6 +690,15 @@ fn normalize_json_event_stream(
         while let Some(item) = rx.recv().await {
             match item {
                 Ok(CanonicalEvent::TextDelta(delta)) => {
+                    if text_buf.len().saturating_add(delta.len()) > MAX_JSON_NORMALIZE_BUFFER_BYTES
+                    {
+                        let _ = tx
+                            .send(Err(BackendError::Protocol(format!(
+                                "structured response exceeded {MAX_JSON_NORMALIZE_BUFFER_BYTES} byte buffer limit"
+                            ))))
+                            .await;
+                        return;
+                    }
                     text_buf.push_str(&delta);
                 }
                 Ok(event @ CanonicalEvent::ToolCallStart { .. }) => {
@@ -703,7 +798,8 @@ fn backend_error_response(protocol: ProviderProtocol, err: BackendError) -> Resp
         ),
         _ => (StatusCode::BAD_GATEWAY, "api_error", None),
     };
-    let mut resp = error_response(protocol, status, err_type, &err.to_string());
+    let safe_message = sanitize_client_error_message(&err);
+    let mut resp = error_response(protocol, status, err_type, &safe_message);
     if let Some(secs) = retry_after_secs
         && let Ok(val) = HeaderValue::from_str(&secs.to_string())
     {

@@ -57,17 +57,23 @@ pub fn classify_rate_limit(err: &BackendError, default_cooldown: Duration) -> Op
         } => {
             return Some(default_cooldown);
         }
+        BackendError::InvalidRequest(_) | BackendError::SpawnFailed { .. } => {
+            return None;
+        }
         _ => {}
     }
 
     let msg = err.to_string().to_ascii_lowercase();
     const PATTERNS: &[&str] = &[
-        "429",
+        "http 429",
+        "status 429",
+        "status=429",
+        "error 429",
         "rate_limit",
         "rate limit",
         "too many requests",
         "overloaded",
-        "quota",
+        "quota exceeded",
         "resource_exhausted",
     ];
     if PATTERNS.iter().any(|p| msg.contains(p)) {

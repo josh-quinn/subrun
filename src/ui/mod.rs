@@ -3,12 +3,12 @@ use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::process::Command;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, Semaphore, broadcast};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::backend::AnyBackend;
@@ -36,6 +37,12 @@ const DASHBOARD_CSS: &str = include_str!("app.css");
 const DASHBOARD_JS: &str = include_str!("app.js");
 const MAX_UI_BODY_BYTES: usize = 256 * 1024;
 const PING_TIMEOUT_SECS: u64 = 4;
+const MAX_CONCURRENT_SSE_STREAMS: usize = 16;
+const MAX_CONCURRENT_PINGS: usize = 4;
+
+static CONFIG_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static SSE_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static PING_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 #[derive(Debug, Error)]
 pub enum UiError {
@@ -140,12 +147,28 @@ pub fn build_ui_router(state: UiState) -> Router {
 }
 
 async fn apply_security_headers(req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    if headers.contains_key(header::HOST) && !host_header_is_valid_loopback(headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "non-loopback Host header rejected" })),
+        )
+            .into_response();
+    }
+    if is_cross_site_fetch(headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "cross-site request rejected" })),
+        )
+            .into_response();
+    }
+
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'",
         ),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -169,10 +192,17 @@ async fn require_ui_auth_and_csrf(
     next: Next,
 ) -> Response {
     let headers = req.headers();
-    if !host_header_is_loopback(headers) {
+    if !host_header_is_valid_loopback(headers) {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "non-loopback Host header rejected" })),
+        )
+            .into_response();
+    }
+    if is_cross_site_fetch(headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "cross-site request rejected" })),
         )
             .into_response();
     }
@@ -181,7 +211,7 @@ async fn require_ui_auth_and_csrf(
         *req.method(),
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
-    if is_mutating && !origin_header_is_loopback_or_absent(headers) {
+    if is_mutating && !origin_header_matches_ui_or_absent(headers, &state.listeners.ui_addr) {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "cross-origin mutation rejected" })),
@@ -198,16 +228,7 @@ async fn require_ui_auth_and_csrf(
         })
         .map(str::trim);
 
-    let query_token = if req.uri().path() == "/api/ui/events" {
-        req.uri()
-            .query()
-            .and_then(|q| extract_query_param(q, "token"))
-    } else {
-        None
-    };
-
-    let candidate = bearer.or(query_token.as_deref());
-    let authorized = candidate.is_some_and(|tok| {
+    let authorized = bearer.is_some_and(|tok| {
         !tok.is_empty() && constant_time_eq(tok.as_bytes(), state.session_token.as_bytes())
     });
     if !authorized {
@@ -267,24 +288,26 @@ async fn handle_ui_state(State(state): State<UiState>) -> Json<Value> {
     }))
 }
 
-#[derive(Debug, Deserialize)]
-struct EventsQuery {
-    #[allow(dead_code)]
-    token: Option<String>,
-}
+async fn handle_ui_events(State(state): State<UiState>) -> Response {
+    let sem = SSE_SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_SSE_STREAMS)))
+        .clone();
+    let Ok(permit) = sem.try_acquire_owned() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "too many concurrent event streams" })),
+        )
+            .into_response();
+    };
 
-async fn handle_ui_events(
-    State(state): State<UiState>,
-    Query(_query): Query<EventsQuery>,
-) -> Response {
     let rx = state.telemetry.subscribe();
-    let event_stream = stream::unfold(rx, |mut rx| async move {
+    let event_stream = stream::unfold((rx, permit), |(mut rx, permit)| async move {
         loop {
             match tokio::time::timeout(Duration::from_secs(15), rx.recv()).await {
                 Ok(Ok(event)) => {
                     if let Ok(payload) = serde_json::to_string(&event) {
                         let frame = format!("data: {payload}\n\n");
-                        return Some((Ok::<Bytes, Infallible>(Bytes::from(frame)), rx));
+                        return Some((Ok::<Bytes, Infallible>(Bytes::from(frame)), (rx, permit)));
                     }
                 }
                 Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
@@ -292,11 +315,11 @@ async fn handle_ui_events(
                         "data: {}\n\n",
                         json!({ "type": "lagged", "skipped": skipped })
                     );
-                    return Some((Ok(Bytes::from(frame)), rx));
+                    return Some((Ok(Bytes::from(frame)), (rx, permit)));
                 }
                 Ok(Err(broadcast::error::RecvError::Closed)) => return None,
                 Err(_) => {
-                    return Some((Ok(Bytes::from(": keepalive\n\n")), rx));
+                    return Some((Ok(Bytes::from(": keepalive\n\n")), (rx, permit)));
                 }
             }
         }
@@ -534,17 +557,21 @@ async fn handle_put_config(
     State(state): State<UiState>,
     Json(payload): Json<ConfigUpdatePayload>,
 ) -> Response {
+    let _write_guard = CONFIG_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .await;
+
     let existing = if state.config_path.exists() {
         match load_config(Some(&state.config_path)) {
             Ok(Some(cfg)) => cfg,
             Ok(None) => SubrunConfig::default(),
             Err(err) => {
+                warn!(error = %err, "UI PUT /api/ui/config refused to overwrite unreadable config");
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({
-                        "error": format!(
-                            "refusing to overwrite unreadable existing config.json: {err}"
-                        )
+                        "error": "refusing to overwrite unreadable existing config.json"
                     })),
                 )
                     .into_response();
@@ -608,12 +635,20 @@ async fn handle_put_config(
     };
 
     if let Err(err) = save_config_atomic(&state.config_path, &updated) {
-        let status = match err {
+        let (status, msg) = match err {
             crate::config::ConfigError::Validation(_)
-            | crate::config::ConfigError::InvalidPoolArg(_) => StatusCode::BAD_REQUEST,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
+            | crate::config::ConfigError::InvalidPoolArg(_) => {
+                (StatusCode::BAD_REQUEST, err.to_string())
+            }
+            _ => {
+                warn!(error = %err, "UI PUT /api/ui/config failed to persist config.json");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to save config.json".to_owned(),
+                )
+            }
         };
-        return (status, Json(json!({ "error": err.to_string() }))).into_response();
+        return (status, Json(json!({ "error": msg }))).into_response();
     }
 
     Json(json!({
@@ -640,7 +675,18 @@ struct PingResult {
 async fn handle_ping_backend(
     State(state): State<UiState>,
     Json(req): Json<PingRequest>,
-) -> Json<PingResult> {
+) -> Response {
+    let sem = PING_SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_PINGS)))
+        .clone();
+    let Ok(_permit) = sem.try_acquire_owned() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "too many concurrent backend pings" })),
+        )
+            .into_response();
+    };
+
     let started = Instant::now();
     let (ok, detail) = match req.backend {
         BackendId::Claude => probe_cli_version("claude", &["--version"]).await,
@@ -658,6 +704,7 @@ async fn handle_ping_backend(
         latency_ms: started.elapsed().as_millis() as u64,
         detail,
     })
+    .into_response()
 }
 
 async fn probe_cli_version(program: &str, args: &[&str]) -> (bool, String) {
@@ -700,14 +747,24 @@ async fn probe_cli_version(program: &str, args: &[&str]) -> (bool, String) {
 }
 
 async fn probe_vscode_lm(completions_url: &str, token: Option<&str>) -> (bool, String) {
+    if crate::config::validate_loopback_url(completions_url).is_err() {
+        return (false, "refusing non-loopback vscode-lm URL".to_owned());
+    }
     let models_url = derive_models_url(completions_url);
-    let client = match reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(PING_TIMEOUT_SECS))
-        .build()
-    {
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(PING_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(PING_TIMEOUT_SECS));
+    if let Some(port) = extract_localhost_port(&models_url) {
+        builder = builder.resolve(
+            "localhost",
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        );
+    }
+    let client = match builder.build() {
         Ok(c) => c,
-        Err(err) => return (false, format!("client build failed: {err}")),
+        Err(_) => return (false, "client build failed".to_owned()),
     };
 
     let mut req = client.get(&models_url);
@@ -728,7 +785,25 @@ async fn probe_vscode_lm(completions_url: &str, token: Option<&str>) -> (bool, S
             }
         }
         Ok(resp) => (false, format!("HTTP {}", resp.status().as_u16())),
-        Err(err) => (false, format!("unreachable: {err}")),
+        Err(_) => (false, "unreachable".to_owned()),
+    }
+}
+
+fn extract_localhost_port(url: &str) -> Option<u16> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
+    let authority = rest.split('/').next()?;
+    let (host, port_str) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    match port_str {
+        Some(p) => p.parse::<u16>().ok().filter(|&port| port > 0),
+        None => Some(if url.starts_with("https://") { 443 } else { 80 }),
     }
 }
 
@@ -770,16 +845,42 @@ pub fn spawn_tls_telemetry_forwarder(
     })
 }
 
-fn host_header_is_loopback(headers: &HeaderMap) -> bool {
-    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
-        return true;
-    };
-    is_loopback_authority(host)
+fn is_cross_site_fetch(headers: &HeaderMap) -> bool {
+    for val in headers.get_all("sec-fetch-site") {
+        let Ok(s) = val.to_str() else {
+            return true;
+        };
+        if s.trim().eq_ignore_ascii_case("cross-site") {
+            return true;
+        }
+    }
+    false
 }
 
-fn origin_header_is_loopback_or_absent(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+fn host_header_is_valid_loopback(headers: &HeaderMap) -> bool {
+    let mut iter = headers.get_all(header::HOST).iter();
+    let Some(first) = iter.next() else {
+        return false;
+    };
+    if iter.next().is_some() {
+        return false;
+    }
+    let Ok(host) = first.to_str() else {
+        return false;
+    };
+    parse_loopback_authority(host).is_some()
+}
+
+fn origin_header_matches_ui_or_absent(headers: &HeaderMap, ui_addr: &str) -> bool {
+    let mut iter = headers.get_all(header::ORIGIN).iter();
+    let Some(first) = iter.next() else {
         return true;
+    };
+    if iter.next().is_some() {
+        return false;
+    }
+    let Ok(origin) = first.to_str() else {
+        return false;
     };
     let rest = origin
         .strip_prefix("http://")
@@ -787,55 +888,65 @@ fn origin_header_is_loopback_or_absent(headers: &HeaderMap) -> bool {
     let Some(authority) = rest else {
         return false;
     };
-    !authority.contains('/') && is_loopback_authority(authority)
-}
-
-fn is_loopback_authority(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if authority.contains('/') {
         return false;
     }
-    let host = if let Some(rest) = trimmed.strip_prefix('[') {
-        match rest.split_once(']') {
-            Some((h, port_part)) if port_part.is_empty() || port_part.starts_with(':') => h,
-            _ => return false,
-        }
-    } else if let Some((h, _port)) = trimmed.rsplit_once(':') {
-        h
+    let Some(origin_port) = parse_loopback_authority(authority) else {
+        return false;
+    };
+    if let Ok(ui_sock) = parse_loopback_socket_addr(ui_addr)
+        && ui_sock.port() != 0
+    {
+        return origin_port == Some(ui_sock.port());
+    }
+    true
+}
+
+/// Validates a loopback authority (`127.0.0.1[:port]`, `[::1][:port]`, `localhost[:port]`),
+/// enforcing strict numeric ports (`1..=65535`) when a port is present.
+fn parse_loopback_authority(raw: &str) -> Option<Option<u16>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = trimmed.strip_prefix('[') {
+        let (h, port_part) = rest.split_once(']')?;
+        let port = if port_part.is_empty() {
+            None
+        } else {
+            let p = port_part.strip_prefix(':')?;
+            let parsed = p.parse::<u16>().ok().filter(|&v| v > 0)?;
+            Some(parsed)
+        };
+        (h, port)
+    } else if let Some((h, port_str)) = trimmed.rsplit_once(':') {
+        let parsed = port_str.parse::<u16>().ok().filter(|&v| v > 0)?;
+        (h, Some(parsed))
     } else {
-        trimmed
+        (trimmed, None)
     };
 
     if host.eq_ignore_ascii_case("localhost") {
-        return true;
+        return Some(port);
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return match ip {
+        let is_loopback = match ip {
             IpAddr::V4(v4) => v4.is_loopback(),
             IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST,
         };
-    }
-    false
-}
-
-fn extract_query_param(query: &str, key: &str) -> Option<String> {
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k == key
-        {
-            return Some(v.to_owned());
+        if is_loopback {
+            return Some(port);
         }
     }
     None
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = a.len() ^ b.len();
-    let max_len = a.len().max(b.len());
-    for i in 0..max_len {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
-        diff |= usize::from(x ^ y);
+    let da = crate::hash::sha256(a);
+    let db = crate::hash::sha256(b);
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= da[i] ^ db[i];
     }
     diff == 0
 }

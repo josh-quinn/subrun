@@ -143,9 +143,17 @@ pub fn render_pf_anchor_rules(cfg: &PfAnchorConfig) -> Result<String, PfAnchorEr
         "pass out route-to (lo0 127.0.0.1) inet proto tcp from any to <subrun_ai_hosts> port 443 user != {} keep state\n",
         cfg.exclude_uid
     ));
+    out.push_str(&format!(
+        "block drop out quick inet proto udp from any to <subrun_ai_hosts> port 443 user != {}\n",
+        cfg.exclude_uid
+    ));
     if cfg.ipv6_mode == PfIpv6Mode::Drop && !ipv6s.is_empty() {
         out.push_str(&format!(
             "block out quick inet6 proto tcp from any to <subrun_ai_hosts_v6> port 443 user != {}\n",
+            cfg.exclude_uid
+        ));
+        out.push_str(&format!(
+            "block drop out quick inet6 proto udp from any to <subrun_ai_hosts_v6> port 443 user != {}\n",
             cfg.exclude_uid
         ));
     }

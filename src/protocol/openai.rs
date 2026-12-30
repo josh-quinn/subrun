@@ -4,12 +4,14 @@ use serde_json::{Map, Value, json};
 use crate::domain::{
     CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
     MAX_IMAGES_PER_REQUEST, OutputFormat, StopReason, StreamPhase, StreamTransitionError, ToolCall,
-    ToolChoice, ToolDefinition, ToolResult, Usage, parse_image_data_uri,
+    ToolChoice, ToolDefinition, ToolResult, Usage, parse_image_data_uri, validate_tool_name,
 };
 use crate::protocol::ProtocolError;
 use crate::protocol::sse::{SseEncoder, format_sse_data, format_sse_done};
 
 const DEFAULT_MODEL: &str = "subrun-default";
+const MAX_MESSAGES_PER_REQUEST: usize = 512;
+const MAX_TOOLS_PER_REQUEST: usize = 256;
 
 #[derive(Debug, Default, Deserialize)]
 struct RawStreamOptions {
@@ -64,6 +66,11 @@ pub fn parse_chat_completion_request_with_options(
         return Err(ProtocolError::InvalidRequest(
             "messages array must not be empty".to_owned(),
         ));
+    }
+    if raw.messages.len() > MAX_MESSAGES_PER_REQUEST {
+        return Err(ProtocolError::InvalidRequest(format!(
+            "messages array exceeds maximum of {MAX_MESSAGES_PER_REQUEST}"
+        )));
     }
 
     let tools = parse_openai_tools(raw.tools)?;
@@ -172,6 +179,11 @@ fn parse_openai_tools(raw_tools: Option<Vec<Value>>) -> Result<Vec<ToolDefinitio
     let Some(items) = raw_tools else {
         return Ok(Vec::new());
     };
+    if items.len() > MAX_TOOLS_PER_REQUEST {
+        return Err(ProtocolError::InvalidRequest(format!(
+            "tools array exceeds maximum of {MAX_TOOLS_PER_REQUEST}"
+        )));
+    }
     let mut tools = Vec::with_capacity(items.len());
     for item in items {
         let obj = item.as_object().ok_or_else(|| {
@@ -202,6 +214,7 @@ fn parse_openai_tools(raw_tools: Option<Vec<Value>>) -> Result<Vec<ToolDefinitio
                 )
             })?
             .to_owned();
+        validate_tool_name(&name).map_err(ProtocolError::InvalidRequest)?;
         let description = match function.get("description") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => Some(s.clone()),
@@ -264,10 +277,10 @@ fn parse_openai_tool_choice(
                 })?;
             ToolChoice::Tool(name.to_owned())
         }
-        Some(other) => {
-            return Err(ProtocolError::InvalidRequest(format!(
-                "unsupported OpenAI tool_choice type: {other}"
-            )));
+        Some(_) => {
+            return Err(ProtocolError::InvalidRequest(
+                "unsupported OpenAI tool_choice type".to_owned(),
+            ));
         }
     };
 
@@ -465,9 +478,9 @@ fn extract_openai_content(
             }
             Ok((texts.join("\n"), images))
         }
-        other => Err(ProtocolError::InvalidRequest(format!(
-            "unsupported OpenAI message content type: {other}"
-        ))),
+        _ => Err(ProtocolError::InvalidRequest(
+            "unsupported OpenAI message content type".to_owned(),
+        )),
     }
 }
 

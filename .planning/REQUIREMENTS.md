@@ -36,9 +36,9 @@
 
 ### Full Security & Deployment Audit (Phase 10)
 
-- [ ] **AUD-01**: Full ASVS L2/L3 STRIDE security audit (`gsd-security-auditor` + `security-audit` skill) across all code paths and deployment topologies (macOS `exec`/`pf`/`NE`, Docker/OrbStack/Kali sidecar & `--rootless`, Qubes `ProxyVM`/`qrexec`, `--unix-bind`/`bridge-*`, `--ui` control plane, multimodal/reasoning-vault/hybrid pre-routing, VS Code bridge, and CI/supply chain).
-- [ ] **AUD-02**: Remediate all Critical/High/Medium findings with automated security regression tests, resolve or evidence-disposition open CodeQL alerts (`#10`, `#12`, `#13`), and record full audit proof in `.planning/phases/10-full-security-deployment-audit/10-SECURITY.md`.
-- [ ] **AUD-03**: Update `docs/SECURITY_ASSESSMENT.md` with verified controls, residual risks, and deployment hardening checklists; verify `make check`, `0` `unsafe`, `gitleaks`, `shellcheck -S info`, and `osv-scanner` pass cleanly.
+- [x] **AUD-01**: Full ASVS L2/L3 STRIDE security audit (`gsd-security-auditor` + `security-audit` skill) across all code paths and deployment topologies (macOS `exec`/`pf`/`NE`, Docker/OrbStack/Kali sidecar & `--rootless`, Qubes `ProxyVM`/`qrexec`, `--unix-bind`/`bridge-*`, `--ui` control plane, multimodal/reasoning-vault/hybrid pre-routing, VS Code bridge, and CI/supply chain).
+- [x] **AUD-02**: Remediate all Critical/High/Medium findings with automated security regression tests, resolve or evidence-disposition open CodeQL alerts (`#10`, `#12`, `#13`, `#15`, `#16`), and record full audit proof in `.planning/phases/10-full-security-deployment-audit/10-SECURITY.md`.
+- [x] **AUD-03**: Update `docs/SECURITY_ASSESSMENT.md` with verified controls, residual risks, and deployment hardening checklists; verify `make check`, `0` `unsafe`, `gitleaks`, `shellcheck -S info`, and `osv-scanner` pass cleanly.
 
 ### Google Stitch Control-Plane UX & UI Redesign (Phase 11)
 
@@ -90,9 +90,9 @@
 | INTC-01 | Phase 8 | Complete |
 | FEAT-01 | Phase 9 | Complete |
 | FEAT-02 | Phase 9 | Complete |
-| AUD-01 | Phase 10 | Pending |
-| AUD-02 | Phase 10 | Pending |
-| AUD-03 | Phase 10 | Pending |
+| AUD-01 | Phase 10 | Complete |
+| AUD-02 | Phase 10 | Complete |
+| AUD-03 | Phase 10 | Complete |
 | UX-01 | Phase 11 | Pending |
 | UX-02 | Phase 11 | Pending |
 | UX-03 | Phase 11 | Pending |

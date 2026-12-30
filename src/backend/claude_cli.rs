@@ -53,9 +53,13 @@ pub fn build_claude_args(
     mcp_config_path: Option<&Path>,
     allowed_mcp_tools: &[String],
 ) -> Vec<String> {
-    let mut args = vec![
-        "-p".to_owned(),
-        prompt.to_owned(),
+    let leading_dash_prompt = prompt.starts_with('-');
+    let mut args = if leading_dash_prompt {
+        vec!["-p".to_owned()]
+    } else {
+        vec!["-p".to_owned(), prompt.to_owned()]
+    };
+    args.extend([
         "--setting-sources".to_owned(),
         String::new(),
         "--no-session-persistence".to_owned(),
@@ -68,7 +72,7 @@ pub fn build_claude_args(
         "--disable-slash-commands".to_owned(),
         "--permission-mode".to_owned(),
         "dontAsk".to_owned(),
-    ];
+    ]);
 
     if req.model.starts_with("claude-") {
         args.push("--model".to_owned());
@@ -95,6 +99,11 @@ pub fn build_claude_args(
             args.push("--allowedTools".to_owned());
             args.push(allowed_mcp_tools.join(","));
         }
+    }
+
+    if leading_dash_prompt {
+        args.push("--".to_owned());
+        args.push(prompt.to_owned());
     }
 
     args
@@ -621,7 +630,10 @@ async fn run_claude_warm_turn(
             .iter()
             .flat_map(|m| m.images.iter().cloned())
             .collect();
-        let mut xml_parser = (!effective_tools.is_empty()).then(XmlToolCallParser::new);
+        let mut xml_parser = (!effective_tools.is_empty()).then(|| {
+            XmlToolCallParser::new()
+                .with_allowed_tools(effective_tools.iter().map(|t| t.name.clone()))
+        });
         let outcome = slot
             .process
             .run_turn(
@@ -750,7 +762,10 @@ async fn run_claude_attempt(
         if let Some(history_guide) = build_tool_history_prompt(&req) {
             req.system = Some(append_system_section(req.system.as_deref(), &history_guide));
         }
-        Some(XmlToolCallParser::new())
+        Some(
+            XmlToolCallParser::new()
+                .with_allowed_tools(effective_tools.iter().map(|t| t.name.clone())),
+        )
     } else {
         None
     };

@@ -5,11 +5,87 @@ const crypto = require("node:crypto");
 
 const LOOPBACK_HOST = "127.0.0.1";
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGES_PER_MESSAGE = 8;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const TOOL_MODE_AUTO = 1;
 const TOOL_MODE_REQUIRED = 2;
 
 function isLoopbackHost(host) {
   return host === LOOPBACK_HOST;
+}
+
+function isValidLoopbackAuthority(raw) {
+  if (typeof raw !== "string") {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /\s/.test(trimmed)) {
+    return false;
+  }
+  let host = trimmed;
+  let portStr = null;
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx < 0) {
+      return false;
+    }
+    host = trimmed.slice(1, closeIdx);
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest.length > 0) {
+      if (!rest.startsWith(":")) {
+        return false;
+      }
+      portStr = rest.slice(1);
+    }
+  } else {
+    const colonIdx = trimmed.lastIndexOf(":");
+    if (colonIdx !== -1) {
+      host = trimmed.slice(0, colonIdx);
+      portStr = trimmed.slice(colonIdx + 1);
+    }
+  }
+  if (portStr !== null) {
+    if (!/^\d+$/.test(portStr)) {
+      return false;
+    }
+    const port = Number(portStr);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return false;
+    }
+  }
+  const lower = host.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1";
+}
+
+function isCrossSiteRequest(req) {
+  const fetchSite = req.headers["sec-fetch-site"];
+  if (typeof fetchSite === "string" && fetchSite.trim().toLowerCase() === "cross-site") {
+    return true;
+  }
+  const origin = req.headers.origin;
+  if (typeof origin === "string" && origin.trim().length > 0) {
+    try {
+      const parsed = new URL(origin.trim());
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return true;
+      }
+      if (!isValidLoopbackAuthority(parsed.host)) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeJsonParse(raw) {
+  return JSON.parse(raw, (key, value) => {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      return undefined;
+    }
+    return value;
+  });
 }
 
 function verifyBearerToken(authHeader, expectedToken) {
@@ -43,6 +119,8 @@ function sendJson(res, status, payload, extraHeaders) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
     ...extraHeaders,
   });
   res.end(body);
@@ -92,7 +170,7 @@ function readJsonBody(req) {
       settled = true;
       const raw = Buffer.concat(chunks).toString("utf8");
       try {
-        const parsed = JSON.parse(raw);
+        const parsed = safeJsonParse(raw);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
           const err = new Error("Request body must be a JSON object");
           err.statusCode = 400;
@@ -141,7 +219,7 @@ function safeParseToolArguments(rawArgs) {
   }
   if (typeof rawArgs === "string" && rawArgs.trim().length > 0) {
     try {
-      const parsed = JSON.parse(rawArgs);
+      const parsed = safeJsonParse(rawArgs);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         return parsed;
       }
@@ -179,7 +257,11 @@ function extractImageAttachments(content) {
     return [];
   }
   const images = [];
+  const maxBase64Len = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 4;
   for (const part of content) {
+    if (images.length >= MAX_IMAGES_PER_MESSAGE) {
+      break;
+    }
     if (!part || part.type !== "image_url") {
       continue;
     }
@@ -189,20 +271,24 @@ function extractImageAttachments(content) {
         : part.image_url && typeof part.image_url.url === "string"
           ? part.image_url.url
           : null;
-    if (!rawUrl) {
+    if (!rawUrl || rawUrl.length > maxBase64Len + 64) {
       continue;
     }
     const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=_-]+)$/i.exec(
       rawUrl.trim()
     );
-    if (!match) {
+    if (!match || match[2].length > maxBase64Len) {
       continue;
     }
     let mime = match[1].toLowerCase();
     if (mime === "image/jpg") {
       mime = "image/jpeg";
     }
-    images.push({ mime, data: Buffer.from(match[2], "base64") });
+    const data = Buffer.from(match[2], "base64");
+    if (data.length > MAX_IMAGE_BYTES) {
+      continue;
+    }
+    images.push({ mime, data });
   }
   return images;
 }
@@ -490,192 +576,273 @@ function createBridgeServer(config = {}) {
   }
 
   const server = http.createServer(async (req, res) => {
-    let url;
     try {
-      url = new URL(req.url || "/", `http://${LOOPBACK_HOST}`);
-    } catch {
-      sendError(res, 400, "Invalid request URL", "invalid_request_error");
-      return;
-    }
-
-    const pathname = url.pathname;
-    if (pathname.startsWith("/v1/")) {
-      if (!verifyBearerToken(req.headers.authorization, token)) {
-        sendError(res, 401, "Unauthorized", "authentication_error", {
-          "WWW-Authenticate": "Bearer",
-        });
+      if (!isValidLoopbackAuthority(req.headers.host)) {
+        sendError(res, 403, "Non-loopback Host header rejected", "forbidden_error");
         return;
       }
-    }
-
-    if (req.method === "GET" && pathname === "/v1/models") {
-      try {
-        const models = await lm.selectChatModels();
-        const data = (Array.isArray(models) ? models : []).map((m) => {
-          const entry = {
-            id: m.id,
-            object: "model",
-            created: 0,
-            owned_by: m.vendor || "vscode-lm",
-          };
-          if (typeof m.family === "string" && m.family.length > 0) {
-            entry.family = m.family;
-          }
-          if (typeof m.name === "string" && m.name.length > 0) {
-            entry.name = m.name;
-          }
-          return entry;
-        });
-        sendJson(res, 200, { object: "list", data });
-      } catch {
-        sendError(res, 502, "Failed to query language models", "upstream_error");
+      if (isCrossSiteRequest(req)) {
+        sendError(res, 403, "Cross-site request rejected", "forbidden_error");
+        return;
       }
-      return;
-    }
 
-    if (req.method === "POST" && pathname === "/v1/chat/completions") {
-      let body;
+      let url;
       try {
-        body = await readJsonBody(req);
-      } catch (err) {
-        const status = err.statusCode || 400;
-        const headers = status === 413 ? { Connection: "close" } : undefined;
-        sendError(res, status, err.message, err.errorType || "invalid_request_error", headers);
-        if (status === 413) {
-          req.resume();
+        url = new URL(req.url || "/", `http://${LOOPBACK_HOST}`);
+      } catch {
+        sendError(res, 400, "Invalid request URL", "invalid_request_error");
+        return;
+      }
+
+      const pathname = url.pathname;
+      if (pathname.startsWith("/v1/")) {
+        if (!verifyBearerToken(req.headers.authorization, token)) {
+          sendError(res, 401, "Unauthorized", "authentication_error", {
+            "WWW-Authenticate": "Bearer",
+          });
+          return;
+        }
+      }
+
+      if (req.method === "GET" && pathname === "/v1/models") {
+        try {
+          const models = await lm.selectChatModels();
+          const data = (Array.isArray(models) ? models : []).map((m) => {
+            const entry = {
+              id: m.id,
+              object: "model",
+              created: 0,
+              owned_by: m.vendor || "vscode-lm",
+            };
+            if (typeof m.family === "string" && m.family.length > 0) {
+              entry.family = m.family;
+            }
+            if (typeof m.name === "string" && m.name.length > 0) {
+              entry.name = m.name;
+            }
+            return entry;
+          });
+          sendJson(res, 200, { object: "list", data });
+        } catch {
+          sendError(res, 502, "Failed to query language models", "upstream_error");
         }
         return;
       }
 
-      if (!Array.isArray(body.messages)) {
-        sendError(res, 400, "`messages` must be an array", "invalid_request_error");
-        return;
-      }
-
-      let models;
-      try {
-        models = await lm.selectChatModels();
-      } catch {
-        sendError(res, 502, "Failed to query language models", "upstream_error");
-        return;
-      }
-
-      const model = selectModel(models, body.model);
-      if (!model) {
-        sendError(res, 404, "No matching language model available", "model_not_found");
-        return;
-      }
-
-      const messages = convertMessages(body.messages, constructors, body.response_format);
-      const options = buildRequestOptions(body, constructors);
-      const cts = createCancellationController(constructors);
-      const promptText = [
-        buildResponseFormatInstruction(body.response_format) || "",
-        serializeMessagesForTokenCount(body.messages),
-      ]
-        .filter(Boolean)
-        .join("\n");
-      const onAborted = () => cts.cancel();
-      const onClose = () => {
-        if (!res.writableEnded) {
-          cts.cancel();
-        }
-      };
-      req.on("aborted", onAborted);
-      res.on("close", onClose);
-
-      const completionId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`;
-      const created = Math.floor(Date.now() / 1000);
-      const responseModel = model.id || body.model || "vscode-lm";
-      const stream = Boolean(body.stream);
-      let headersSent = false;
-
-      try {
-        const response = await model.sendRequest(messages, options, cts.token);
-        if (cts.token.isCancellationRequested) {
+      if (req.method === "POST" && pathname === "/v1/chat/completions") {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          const status = err.statusCode || 400;
+          const headers = status === 413 ? { Connection: "close" } : undefined;
+          if (status === 413) {
+            req.on("error", () => {});
+            req.resume();
+          }
+          sendError(res, status, err.message, err.errorType || "invalid_request_error", headers);
           return;
         }
 
-        if (stream) {
-          res.writeHead(200, {
-            "Content-Type": "text/event-stream; charset=utf-8",
-            "Cache-Control": "no-cache",
-            Connection: "keep-alive",
-          });
-          headersSent = true;
-          let sentRole = false;
-          let toolCallIndex = 0;
-          const completionParts = [];
+        if (!Array.isArray(body.messages)) {
+          sendError(res, 400, "`messages` must be an array", "invalid_request_error");
+          return;
+        }
 
-          for await (const rawPart of response.stream) {
-            if (cts.token.isCancellationRequested || res.writableEnded) {
-              break;
-            }
-            const part = classifyStreamPart(rawPart);
-            if (!part) {
-              continue;
-            }
-            if (part.kind === "text") {
-              if (part.text.length === 0) {
-                continue;
-              }
-              completionParts.push(part.text);
-              const delta = sentRole
-                ? { content: part.text }
-                : { role: "assistant", content: part.text };
-              sentRole = true;
-              writeSseChunk(res, {
-                id: completionId,
-                object: "chat.completion.chunk",
-                created,
-                model: responseModel,
-                choices: [{ index: 0, delta, finish_reason: null }],
-              });
-            } else if (part.kind === "tool_call") {
-              completionParts.push(`${part.name}:${part.argumentsJson}`);
-              const delta = {
-                ...(sentRole ? {} : { role: "assistant", content: null }),
-                tool_calls: [
-                  {
-                    index: toolCallIndex,
-                    id: part.id,
-                    type: "function",
-                    function: {
-                      name: part.name,
-                      arguments: part.argumentsJson,
-                    },
-                  },
-                ],
-              };
-              sentRole = true;
-              toolCallIndex += 1;
-              writeSseChunk(res, {
-                id: completionId,
-                object: "chat.completion.chunk",
-                created,
-                model: responseModel,
-                choices: [{ index: 0, delta, finish_reason: null }],
-              });
-            }
+        let models;
+        try {
+          models = await lm.selectChatModels();
+        } catch {
+          sendError(res, 502, "Failed to query language models", "upstream_error");
+          return;
+        }
+
+        const model = selectModel(models, body.model);
+        if (!model) {
+          sendError(res, 404, "No matching language model available", "model_not_found");
+          return;
+        }
+
+        const messages = convertMessages(body.messages, constructors, body.response_format);
+        const options = buildRequestOptions(body, constructors);
+        const cts = createCancellationController(constructors);
+        const promptText = [
+          buildResponseFormatInstruction(body.response_format) || "",
+          serializeMessagesForTokenCount(body.messages),
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const onAborted = () => cts.cancel();
+        const onClose = () => {
+          if (!res.writableEnded) {
+            cts.cancel();
+          }
+        };
+        req.on("aborted", onAborted);
+        res.on("close", onClose);
+
+        const completionId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`;
+        const created = Math.floor(Date.now() / 1000);
+        const responseModel = model.id || body.model || "vscode-lm";
+        const stream = Boolean(body.stream);
+        let headersSent = false;
+
+        try {
+          const response = await model.sendRequest(messages, options, cts.token);
+          if (cts.token.isCancellationRequested) {
+            return;
           }
 
-          if (!cts.token.isCancellationRequested && !res.writableEnded) {
+          if (stream) {
+            res.writeHead(200, {
+              "Content-Type": "text/event-stream; charset=utf-8",
+              "Cache-Control": "no-cache",
+              "X-Content-Type-Options": "nosniff",
+              Connection: "keep-alive",
+            });
+            headersSent = true;
+            let sentRole = false;
+            let toolCallIndex = 0;
+            const completionParts = [];
+
+            for await (const rawPart of response.stream) {
+              if (cts.token.isCancellationRequested || res.writableEnded) {
+                break;
+              }
+              const part = classifyStreamPart(rawPart);
+              if (!part) {
+                continue;
+              }
+              if (part.kind === "text") {
+                if (part.text.length === 0) {
+                  continue;
+                }
+                completionParts.push(part.text);
+                const delta = sentRole
+                  ? { content: part.text }
+                  : { role: "assistant", content: part.text };
+                sentRole = true;
+                writeSseChunk(res, {
+                  id: completionId,
+                  object: "chat.completion.chunk",
+                  created,
+                  model: responseModel,
+                  choices: [{ index: 0, delta, finish_reason: null }],
+                });
+              } else if (part.kind === "tool_call") {
+                completionParts.push(`${part.name}:${part.argumentsJson}`);
+                const delta = {
+                  ...(sentRole ? {} : { role: "assistant", content: null }),
+                  tool_calls: [
+                    {
+                      index: toolCallIndex,
+                      id: part.id,
+                      type: "function",
+                      function: {
+                        name: part.name,
+                        arguments: part.argumentsJson,
+                      },
+                    },
+                  ],
+                };
+                sentRole = true;
+                toolCallIndex += 1;
+                writeSseChunk(res, {
+                  id: completionId,
+                  object: "chat.completion.chunk",
+                  created,
+                  model: responseModel,
+                  choices: [{ index: 0, delta, finish_reason: null }],
+                });
+              }
+            }
+
+            if (!cts.token.isCancellationRequested && !res.writableEnded) {
+              const promptTokens = await estimateTokenCount(model, promptText, cts.token);
+              const completionTokens = await estimateTokenCount(
+                model,
+                completionParts.join(""),
+                cts.token
+              );
+              writeSseChunk(res, {
+                id: completionId,
+                object: "chat.completion.chunk",
+                created,
+                model: responseModel,
+                choices: [
+                  {
+                    index: 0,
+                    delta: {},
+                    finish_reason: toolCallIndex > 0 ? "tool_calls" : "stop",
+                  },
+                ],
+                usage: {
+                  prompt_tokens: promptTokens,
+                  completion_tokens: completionTokens,
+                  total_tokens: promptTokens + completionTokens,
+                },
+              });
+              res.write("data: [DONE]\n\n");
+              res.end();
+            }
+          } else {
+            const textParts = [];
+            const toolCalls = [];
+            const completionParts = [];
+
+            for await (const rawPart of response.stream) {
+              if (cts.token.isCancellationRequested) {
+                break;
+              }
+              const part = classifyStreamPart(rawPart);
+              if (!part) {
+                continue;
+              }
+              if (part.kind === "text") {
+                textParts.push(part.text);
+                completionParts.push(part.text);
+              } else if (part.kind === "tool_call") {
+                completionParts.push(`${part.name}:${part.argumentsJson}`);
+                toolCalls.push({
+                  id: part.id,
+                  type: "function",
+                  function: {
+                    name: part.name,
+                    arguments: part.argumentsJson,
+                  },
+                });
+              }
+            }
+
+            if (cts.token.isCancellationRequested || res.writableEnded) {
+              return;
+            }
+
+            const content = textParts.join("");
+            const message = {
+              role: "assistant",
+              content: content.length > 0 ? content : toolCalls.length > 0 ? null : "",
+            };
+            if (toolCalls.length > 0) {
+              message.tool_calls = toolCalls;
+            }
             const promptTokens = await estimateTokenCount(model, promptText, cts.token);
             const completionTokens = await estimateTokenCount(
               model,
               completionParts.join(""),
               cts.token
             );
-            writeSseChunk(res, {
+
+            sendJson(res, 200, {
               id: completionId,
-              object: "chat.completion.chunk",
+              object: "chat.completion",
               created,
               model: responseModel,
               choices: [
                 {
                   index: 0,
-                  delta: {},
-                  finish_reason: toolCallIndex > 0 ? "tool_calls" : "stop",
+                  message,
+                  finish_reason: toolCalls.length > 0 ? "tool_calls" : "stop",
                 },
               ],
               usage: {
@@ -684,103 +851,41 @@ function createBridgeServer(config = {}) {
                 total_tokens: promptTokens + completionTokens,
               },
             });
-            res.write("data: [DONE]\n\n");
+          }
+        } catch (err) {
+          if (!headersSent && !res.writableEnded) {
+            const errMsg = err && typeof err.message === "string" ? err.message : "";
+            const errCode = err && typeof err.code === "string" ? err.code : "";
+            const combined = `${errCode} ${errMsg}`.toLowerCase();
+            if (
+              combined.includes("429") ||
+              combined.includes("rate limit") ||
+              combined.includes("too many requests") ||
+              combined.includes("quota")
+            ) {
+              sendError(res, 429, "Language model rate limit exceeded", "rate_limit_error");
+            } else {
+              sendError(res, 502, "Language model request failed", "upstream_error");
+            }
+          } else if (!res.writableEnded) {
             res.end();
           }
-        } else {
-          const textParts = [];
-          const toolCalls = [];
-          const completionParts = [];
-
-          for await (const rawPart of response.stream) {
-            if (cts.token.isCancellationRequested) {
-              break;
-            }
-            const part = classifyStreamPart(rawPart);
-            if (!part) {
-              continue;
-            }
-            if (part.kind === "text") {
-              textParts.push(part.text);
-              completionParts.push(part.text);
-            } else if (part.kind === "tool_call") {
-              completionParts.push(`${part.name}:${part.argumentsJson}`);
-              toolCalls.push({
-                id: part.id,
-                type: "function",
-                function: {
-                  name: part.name,
-                  arguments: part.argumentsJson,
-                },
-              });
-            }
-          }
-
-          if (cts.token.isCancellationRequested || res.writableEnded) {
-            return;
-          }
-
-          const content = textParts.join("");
-          const message = {
-            role: "assistant",
-            content: content.length > 0 ? content : toolCalls.length > 0 ? null : "",
-          };
-          if (toolCalls.length > 0) {
-            message.tool_calls = toolCalls;
-          }
-          const promptTokens = await estimateTokenCount(model, promptText, cts.token);
-          const completionTokens = await estimateTokenCount(
-            model,
-            completionParts.join(""),
-            cts.token
-          );
-
-          sendJson(res, 200, {
-            id: completionId,
-            object: "chat.completion",
-            created,
-            model: responseModel,
-            choices: [
-              {
-                index: 0,
-                message,
-                finish_reason: toolCalls.length > 0 ? "tool_calls" : "stop",
-              },
-            ],
-            usage: {
-              prompt_tokens: promptTokens,
-              completion_tokens: completionTokens,
-              total_tokens: promptTokens + completionTokens,
-            },
-          });
+        } finally {
+          req.off("aborted", onAborted);
+          res.off("close", onClose);
+          cts.dispose();
         }
-      } catch (err) {
-        if (!headersSent && !res.writableEnded) {
-          const errMsg = err && typeof err.message === "string" ? err.message : "";
-          const errCode = err && typeof err.code === "string" ? err.code : "";
-          const combined = `${errCode} ${errMsg}`.toLowerCase();
-          if (
-            combined.includes("429") ||
-            combined.includes("rate limit") ||
-            combined.includes("too many requests") ||
-            combined.includes("quota")
-          ) {
-            sendError(res, 429, "Language model rate limit exceeded", "rate_limit_error");
-          } else {
-            sendError(res, 502, "Language model request failed", "upstream_error");
-          }
-        } else if (!res.writableEnded) {
-          res.end();
-        }
-      } finally {
-        req.off("aborted", onAborted);
-        res.off("close", onClose);
-        cts.dispose();
+        return;
       }
-      return;
-    }
 
-    sendError(res, 404, "Not found", "invalid_request_error");
+      sendError(res, 404, "Not found", "invalid_request_error");
+    } catch {
+      if (!res.headersSent && !res.writableEnded) {
+        sendError(res, 500, "Internal bridge error", "server_error");
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
   });
 
   function start() {
