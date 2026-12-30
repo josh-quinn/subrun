@@ -289,6 +289,7 @@ fn parse_user_message(value: &Value, out: &mut Vec<CanonicalMessage>) -> Result<
                                 content: result_text,
                                 is_error,
                             }),
+                            reasoning_signatures: Vec::new(),
                         });
                         emitted_any = true;
                     }
@@ -319,11 +320,33 @@ fn parse_assistant_message(value: &Value) -> Result<CanonicalMessage, ProtocolEr
         Value::Array(blocks) => {
             let mut text_parts = Vec::new();
             let mut tool_calls = Vec::new();
+            let mut reasoning_signatures = Vec::new();
             for block in blocks {
                 match block.get("type").and_then(Value::as_str) {
                     Some("text") => {
                         if let Some(text) = block.get("text").and_then(Value::as_str) {
                             text_parts.push(text.to_owned());
+                        }
+                    }
+                    Some("thinking") => {
+                        if let Some(sig) = block.get("signature").and_then(Value::as_str)
+                            && !sig.is_empty()
+                        {
+                            reasoning_signatures.push(crate::domain::ReasoningSignature {
+                                kind:
+                                    crate::domain::ReasoningSignatureKind::AnthropicSignatureDelta,
+                                data: sig.to_owned(),
+                            });
+                        }
+                    }
+                    Some("redacted_thinking") => {
+                        if let Some(data) = block.get("data").and_then(Value::as_str)
+                            && !data.is_empty()
+                        {
+                            reasoning_signatures.push(crate::domain::ReasoningSignature {
+                                kind: crate::domain::ReasoningSignatureKind::AnthropicRedactedThinking,
+                                data: data.to_owned(),
+                            });
                         }
                     }
                     Some("tool_use") => {
@@ -370,6 +393,7 @@ fn parse_assistant_message(value: &Value) -> Result<CanonicalMessage, ProtocolEr
                 content: text_parts.join("\n"),
                 tool_calls,
                 tool_result: None,
+                reasoning_signatures,
             })
         }
         other => Err(ProtocolError::InvalidRequest(format!(
@@ -529,6 +553,56 @@ impl AnthropicStreamEncoder {
         event: CanonicalEvent,
     ) -> Result<Vec<String>, StreamTransitionError> {
         match event {
+            CanonicalEvent::ReasoningSignature(sig) => {
+                let mut out = Vec::new();
+                if self.phase.is_streaming() {
+                    let closed_idx = self.phase.close_active_block()?;
+                    out.push(self.block_stop_event(closed_idx));
+                }
+                let (block_idx, _) = self.phase.ensure_text_block()?;
+                match sig.kind {
+                    crate::domain::ReasoningSignatureKind::AnthropicRedactedThinking => {
+                        out.push(format_sse_event(
+                            "content_block_start",
+                            &json!({
+                                "type": "content_block_start",
+                                "index": block_idx,
+                                "content_block": {
+                                    "type": "redacted_thinking",
+                                    "data": sig.data,
+                                }
+                            }),
+                        ));
+                    }
+                    _ => {
+                        out.push(format_sse_event(
+                            "content_block_start",
+                            &json!({
+                                "type": "content_block_start",
+                                "index": block_idx,
+                                "content_block": {
+                                    "type": "thinking",
+                                    "thinking": "",
+                                }
+                            }),
+                        ));
+                        out.push(format_sse_event(
+                            "content_block_delta",
+                            &json!({
+                                "type": "content_block_delta",
+                                "index": block_idx,
+                                "delta": {
+                                    "type": "signature_delta",
+                                    "signature": sig.data,
+                                }
+                            }),
+                        ));
+                    }
+                }
+                let closed_idx = self.phase.close_active_block()?;
+                out.push(self.block_stop_event(closed_idx));
+                Ok(out)
+            }
             CanonicalEvent::TextDelta(text) => {
                 let mut out = Vec::with_capacity(3);
                 if matches!(

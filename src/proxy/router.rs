@@ -3,21 +3,27 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::backend::Backend;
 use crate::bridge::xml::normalize_json_output;
-use crate::domain::{BackendError, BackendId, CanonicalEvent, OutputFormat, ProviderProtocol};
+use crate::domain::{
+    BackendError, BackendId, CanonicalEvent, CanonicalMessage, CanonicalRole, OutputFormat,
+    ProviderProtocol, ToolCall,
+};
 use crate::protocol::anthropic::{self, AnthropicStreamEncoder};
+use crate::protocol::gemini::{self, GeminiStreamEncoder};
 use crate::protocol::openai::{self, OpenAiStreamEncoder};
+use crate::protocol::reasoning_vault::ReasoningVault;
+use crate::protocol::responses::{self, OpenAiResponsesStreamEncoder, ResponseStateStore};
 use crate::protocol::sse::{collect_non_streaming, event_stream_to_sse};
 use crate::protocol::{
     healthz_response_with_diagnostics, models_response, models_response_for_aliases,
@@ -32,6 +38,8 @@ struct AppState<B> {
     backend_id: BackendId,
     diagnostics: Option<Arc<TlsDiagnostics>>,
     telemetry: Option<Arc<TelemetryHub>>,
+    response_store: Arc<ResponseStateStore>,
+    reasoning_vault: Arc<ReasoningVault>,
 }
 
 impl<B> Clone for AppState<B> {
@@ -41,6 +49,8 @@ impl<B> Clone for AppState<B> {
             backend_id: self.backend_id,
             diagnostics: self.diagnostics.as_ref().map(Arc::clone),
             telemetry: self.telemetry.as_ref().map(Arc::clone),
+            response_store: Arc::clone(&self.response_store),
+            reasoning_vault: Arc::clone(&self.reasoning_vault),
         }
     }
 }
@@ -71,15 +81,27 @@ pub fn build_router_with_telemetry<B: Backend + 'static>(
         backend_id,
         diagnostics,
         telemetry,
+        response_store: Arc::new(ResponseStateStore::default()),
+        reasoning_vault: Arc::new(ReasoningVault::default()),
     };
 
     let api_routes = Router::new()
         .route("/v1/chat/completions", post(handle_openai_chat::<B>))
         .route("/openai/v1/chat/completions", post(handle_openai_chat::<B>))
+        .route("/v1/responses", post(handle_openai_responses::<B>))
+        .route("/openai/v1/responses", post(handle_openai_responses::<B>))
         .route("/v1/messages", post(handle_anthropic_messages::<B>))
         .route(
             "/anthropic/v1/messages",
             post(handle_anthropic_messages::<B>),
+        )
+        .route(
+            "/v1beta/models/{*model_action}",
+            post(handle_gemini_generate::<B>),
+        )
+        .route(
+            "/gemini/v1beta/models/{*model_action}",
+            post(handle_gemini_generate::<B>),
         )
         .route("/v1/models", get(handle_models::<B>))
         .route("/openai/v1/models", get(handle_models::<B>))
@@ -665,7 +687,7 @@ fn error_response(
     message: &str,
 ) -> Response {
     let payload = match protocol {
-        ProviderProtocol::OpenAiChat => json!({
+        ProviderProtocol::OpenAiChat | ProviderProtocol::OpenAiResponses => json!({
             "error": {
                 "message": message,
                 "type": err_type,
@@ -678,8 +700,425 @@ fn error_response(
                 "message": message,
             }
         }),
+        ProviderProtocol::GeminiGenerate => json!({
+            "error": {
+                "code": status.as_u16(),
+                "message": message,
+                "status": err_type,
+            }
+        }),
     };
     (status, Json(payload)).into_response()
+}
+
+async fn handle_openai_responses<B: Backend + 'static>(
+    State(state): State<AppState<B>>,
+    body: Bytes,
+) -> Response {
+    let started = Instant::now();
+    let id = format!("resp_{}", Uuid::new_v4().simple());
+    let parsed = match responses::parse_responses_request(
+        &body,
+        &state.response_store,
+        &state.reasoning_vault,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            if let Some(hub) = &state.telemetry {
+                hub.record_request_started(
+                    &id,
+                    ProviderProtocol::OpenAiResponses,
+                    "unknown",
+                    state.backend_id,
+                    false,
+                );
+            }
+            record_completion_error(
+                &state,
+                &id,
+                ProviderProtocol::OpenAiResponses,
+                "unknown",
+                false,
+                StatusCode::BAD_REQUEST,
+                started,
+                &err.to_string(),
+            );
+            return error_response(
+                ProviderProtocol::OpenAiResponses,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                &err.to_string(),
+            );
+        }
+    };
+
+    let req = parsed.canonical;
+    let should_store = parsed.store;
+    let model = req.model.clone();
+    let stream = req.stream;
+    let output_format = req.output_format.clone();
+    let prior_system = req.system.clone();
+    let prior_messages = req.messages.clone();
+
+    if let Some(hub) = &state.telemetry {
+        hub.record_request_started(
+            &id,
+            ProviderProtocol::OpenAiResponses,
+            &model,
+            state.backend_id,
+            stream,
+        );
+    }
+
+    let rx = match state.backend.complete(req).await {
+        Ok(rx) => rx,
+        Err(err) => {
+            let status = backend_error_status(&err);
+            record_completion_error(
+                &state,
+                &id,
+                ProviderProtocol::OpenAiResponses,
+                &model,
+                stream,
+                status,
+                started,
+                &err.to_string(),
+            );
+            return backend_error_response(ProviderProtocol::OpenAiResponses, err);
+        }
+    };
+
+    let created_at = unix_timestamp_secs();
+
+    if stream {
+        let rx = maybe_normalize_json_stream(rx, &output_format);
+        let rx = tap_responses_store_stream(
+            rx,
+            should_store.then(|| {
+                (
+                    Arc::clone(&state.response_store),
+                    Arc::clone(&state.reasoning_vault),
+                    id.clone(),
+                    model.clone(),
+                    prior_system,
+                    prior_messages,
+                )
+            }),
+        );
+        let rx = tap_telemetry_stream(
+            rx,
+            state.clone(),
+            id.clone(),
+            ProviderProtocol::OpenAiResponses,
+            model.clone(),
+            started,
+        );
+        let encoder = OpenAiResponsesStreamEncoder::new(id, model, created_at);
+        sse_response(event_stream_to_sse(rx, encoder))
+    } else {
+        match collect_non_streaming(rx).await {
+            Ok(mut collected) => {
+                if output_format != OutputFormat::Text {
+                    collected.text = normalize_json_output(&collected.text);
+                }
+                let sealed = state
+                    .reasoning_vault
+                    .associate_response(&id, &collected.reasoning_signatures);
+                if should_store {
+                    let mut history = prior_messages;
+                    history.push(CanonicalMessage {
+                        role: CanonicalRole::Assistant,
+                        content: collected.text.clone(),
+                        tool_calls: collected.tool_calls.clone(),
+                        tool_result: None,
+                        reasoning_signatures: collected.reasoning_signatures.clone(),
+                    });
+                    state
+                        .response_store
+                        .save(id.clone(), model.clone(), prior_system, history);
+                }
+                if let Some(hub) = &state.telemetry {
+                    hub.record_request_completed(RequestTelemetryRecord {
+                        id: id.clone(),
+                        timestamp_unix_secs: unix_timestamp_secs(),
+                        protocol: protocol_label(ProviderProtocol::OpenAiResponses).to_owned(),
+                        model: model.clone(),
+                        backend: state.backend_id.as_str().to_owned(),
+                        stream: false,
+                        status_code: StatusCode::OK.as_u16(),
+                        latency_ms: started.elapsed().as_millis() as u64,
+                        input_tokens: collected.usage.input_tokens,
+                        output_tokens: collected.usage.output_tokens,
+                        tool_names: collected
+                            .tool_calls
+                            .iter()
+                            .map(|t| t.name.clone())
+                            .collect(),
+                        stop_reason: Some(stop_reason_label(collected.stop_reason).to_owned()),
+                        error_summary: None,
+                    });
+                    if let Some(snap) = state.backend.pool_snapshot() {
+                        hub.publish_pool_updated(snap);
+                    }
+                }
+                Json(responses::encode_responses_non_streaming(
+                    &id,
+                    &model,
+                    created_at,
+                    collected.text,
+                    collected.tool_calls,
+                    &sealed,
+                    collected.usage,
+                    collected.stop_reason,
+                ))
+                .into_response()
+            }
+            Err(err) => {
+                let status = backend_error_status(&err);
+                record_completion_error(
+                    &state,
+                    &id,
+                    ProviderProtocol::OpenAiResponses,
+                    &model,
+                    false,
+                    status,
+                    started,
+                    &err.to_string(),
+                );
+                backend_error_response(ProviderProtocol::OpenAiResponses, err)
+            }
+        }
+    }
+}
+
+type ResponseStoreCapture = (
+    Arc<ResponseStateStore>,
+    Arc<ReasoningVault>,
+    String,
+    String,
+    Option<String>,
+    Vec<CanonicalMessage>,
+);
+
+fn tap_responses_store_stream(
+    mut rx: mpsc::Receiver<Result<CanonicalEvent, BackendError>>,
+    capture: Option<ResponseStoreCapture>,
+) -> mpsc::Receiver<Result<CanonicalEvent, BackendError>> {
+    let Some((store, vault, response_id, model, system, mut history)) = capture else {
+        return rx;
+    };
+    let (tx, out_rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut text = String::new();
+        let mut partials: std::collections::BTreeMap<usize, (String, String, String)> =
+            std::collections::BTreeMap::new();
+        let mut sigs = Vec::new();
+        let mut had_err = false;
+
+        while let Some(item) = rx.recv().await {
+            match &item {
+                Ok(CanonicalEvent::TextDelta(d)) => text.push_str(d),
+                Ok(CanonicalEvent::ReasoningSignature(s)) => sigs.push(s.clone()),
+                Ok(CanonicalEvent::ToolCallStart { index, id, name }) => {
+                    partials.insert(*index, (id.clone(), name.clone(), String::new()));
+                }
+                Ok(CanonicalEvent::ToolCallDelta {
+                    index,
+                    arguments_json,
+                }) => {
+                    if let Some((_, _, args)) = partials.get_mut(index) {
+                        args.push_str(arguments_json);
+                    }
+                }
+                Err(_) => had_err = true,
+                _ => {}
+            }
+            if tx.send(item).await.is_err() {
+                break;
+            }
+        }
+
+        if !had_err {
+            let _ = vault.associate_response(&response_id, &sigs);
+            let tool_calls = partials
+                .into_values()
+                .map(|(id, name, raw)| ToolCall {
+                    id,
+                    name,
+                    arguments: serde_json::from_str::<Value>(&raw)
+                        .unwrap_or_else(|_| Value::Object(Map::new())),
+                })
+                .collect();
+            history.push(CanonicalMessage {
+                role: CanonicalRole::Assistant,
+                content: text,
+                tool_calls,
+                tool_result: None,
+                reasoning_signatures: sigs,
+            });
+            store.save(response_id, model, system, history);
+        }
+    });
+    out_rx
+}
+
+async fn handle_gemini_generate<B: Backend + 'static>(
+    State(state): State<AppState<B>>,
+    AxumPath(model_action): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    let started = Instant::now();
+    let id = format!("gem_{}", Uuid::new_v4().simple());
+    let route = match gemini::parse_gemini_model_action(&model_action) {
+        Ok(r) => r,
+        Err(err) => {
+            return error_response(
+                ProviderProtocol::GeminiGenerate,
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                &err.to_string(),
+            );
+        }
+    };
+
+    let req = match gemini::parse_gemini_request(
+        &route.model,
+        route.stream,
+        &body,
+        &state.reasoning_vault,
+    ) {
+        Ok(req) => req,
+        Err(err) => {
+            if let Some(hub) = &state.telemetry {
+                hub.record_request_started(
+                    &id,
+                    ProviderProtocol::GeminiGenerate,
+                    &route.model,
+                    state.backend_id,
+                    route.stream,
+                );
+            }
+            record_completion_error(
+                &state,
+                &id,
+                ProviderProtocol::GeminiGenerate,
+                &route.model,
+                route.stream,
+                StatusCode::BAD_REQUEST,
+                started,
+                &err.to_string(),
+            );
+            return error_response(
+                ProviderProtocol::GeminiGenerate,
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                &err.to_string(),
+            );
+        }
+    };
+
+    let model = req.model.clone();
+    let stream = req.stream;
+    let output_format = req.output_format.clone();
+    if let Some(hub) = &state.telemetry {
+        hub.record_request_started(
+            &id,
+            ProviderProtocol::GeminiGenerate,
+            &model,
+            state.backend_id,
+            stream,
+        );
+    }
+
+    let rx = match state.backend.complete(req).await {
+        Ok(rx) => rx,
+        Err(err) => {
+            let status = backend_error_status(&err);
+            record_completion_error(
+                &state,
+                &id,
+                ProviderProtocol::GeminiGenerate,
+                &model,
+                stream,
+                status,
+                started,
+                &err.to_string(),
+            );
+            return backend_error_response(ProviderProtocol::GeminiGenerate, err);
+        }
+    };
+
+    if stream {
+        let rx = maybe_normalize_json_stream(rx, &output_format);
+        let rx = tap_telemetry_stream(
+            rx,
+            state.clone(),
+            id.clone(),
+            ProviderProtocol::GeminiGenerate,
+            model.clone(),
+            started,
+        );
+        let encoder = GeminiStreamEncoder::new(model);
+        sse_response(event_stream_to_sse(rx, encoder))
+    } else {
+        match collect_non_streaming(rx).await {
+            Ok(mut collected) => {
+                if output_format != OutputFormat::Text {
+                    collected.text = normalize_json_output(&collected.text);
+                }
+                let sealed = state
+                    .reasoning_vault
+                    .associate_response(&id, &collected.reasoning_signatures);
+                if let Some(hub) = &state.telemetry {
+                    hub.record_request_completed(RequestTelemetryRecord {
+                        id: id.clone(),
+                        timestamp_unix_secs: unix_timestamp_secs(),
+                        protocol: protocol_label(ProviderProtocol::GeminiGenerate).to_owned(),
+                        model: model.clone(),
+                        backend: state.backend_id.as_str().to_owned(),
+                        stream: false,
+                        status_code: StatusCode::OK.as_u16(),
+                        latency_ms: started.elapsed().as_millis() as u64,
+                        input_tokens: collected.usage.input_tokens,
+                        output_tokens: collected.usage.output_tokens,
+                        tool_names: collected
+                            .tool_calls
+                            .iter()
+                            .map(|t| t.name.clone())
+                            .collect(),
+                        stop_reason: Some(stop_reason_label(collected.stop_reason).to_owned()),
+                        error_summary: None,
+                    });
+                    if let Some(snap) = state.backend.pool_snapshot() {
+                        hub.publish_pool_updated(snap);
+                    }
+                }
+                Json(gemini::encode_gemini_non_streaming(
+                    &model,
+                    collected.text,
+                    collected.tool_calls,
+                    &sealed,
+                    collected.usage,
+                    collected.stop_reason,
+                ))
+                .into_response()
+            }
+            Err(err) => {
+                let status = backend_error_status(&err);
+                record_completion_error(
+                    &state,
+                    &id,
+                    ProviderProtocol::GeminiGenerate,
+                    &model,
+                    false,
+                    status,
+                    started,
+                    &err.to_string(),
+                );
+                backend_error_response(ProviderProtocol::GeminiGenerate, err)
+            }
+        }
+    }
 }
 
 fn unix_timestamp_secs() -> u64 {

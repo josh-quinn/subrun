@@ -7,7 +7,8 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use crate::domain::{
-    BackendError, CanonicalEvent, StopReason, StreamTransitionError, ToolCall, Usage,
+    BackendError, CanonicalEvent, ReasoningSignature, StopReason, StreamTransitionError, ToolCall,
+    Usage,
 };
 
 pub fn format_sse_data(payload: &Value) -> String {
@@ -35,6 +36,7 @@ pub trait SseEncoder: Send + 'static {
 pub struct CollectedResponse {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
+    pub reasoning_signatures: Vec<ReasoningSignature>,
     pub usage: Usage,
     pub stop_reason: StopReason,
 }
@@ -51,12 +53,14 @@ pub async fn collect_non_streaming(
 ) -> Result<CollectedResponse, BackendError> {
     let mut text = String::new();
     let mut partials: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
+    let mut reasoning_signatures = Vec::new();
     let mut usage = Usage::default();
     let mut stop_reason = StopReason::EndTurn;
 
     while let Some(item) = rx.recv().await {
         match item? {
             CanonicalEvent::TextDelta(delta) => text.push_str(&delta),
+            CanonicalEvent::ReasoningSignature(sig) => reasoning_signatures.push(sig),
             CanonicalEvent::ToolCallStart { index, id, name } => {
                 partials.insert(
                     index,
@@ -116,6 +120,7 @@ pub async fn collect_non_streaming(
     Ok(CollectedResponse {
         text,
         tool_calls,
+        reasoning_signatures,
         usage,
         stop_reason,
     })

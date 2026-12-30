@@ -69,6 +69,7 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
                     content: text,
                     tool_calls,
                     tool_result: None,
+                    reasoning_signatures: Vec::new(),
                 });
             }
             "tool" => {
@@ -89,6 +90,7 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
                         content: text,
                         is_error: false,
                     }),
+                    reasoning_signatures: Vec::new(),
                 });
             }
             other => {
@@ -529,6 +531,7 @@ impl OpenAiStreamEncoder {
                 }
                 Ok(out)
             }
+            CanonicalEvent::ReasoningSignature(_) => Ok(Vec::new()),
             CanonicalEvent::ToolCallStart { index, id, name } => {
                 let is_first = matches!(self.phase, StreamPhase::Pending);
                 if self.phase.is_streaming() {

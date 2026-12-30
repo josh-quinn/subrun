@@ -15,9 +15,9 @@
 
 ### Next-Gen Wire Protocols & Reasoning Vault (Phase 6)
 
-- [ ] **WIRE-01**: OpenAI `/v1/responses` endpoint supports streaming SSE (`response.created`, `response.output_text.delta`, `response.function_call_arguments.delta`, `response.completed`) and non-streaming JSON, tool calling, structured outputs, and bounded LRU/TTL in-memory `previous_response_id` conversation state reconstruction.
-- [ ] **WIRE-02**: Google Gemini `/v1beta/models/{model}:generateContent` and `:streamGenerateContent` endpoints translate text, streaming SSE (`data:` chunks), function declarations/calls/responses, and JSON schema outputs over the already-allowlisted `generativelanguage.googleapis.com` host.
-- [ ] **WIRE-03**: Bounded local reasoning-signature vault stores and restores opaque multi-turn reasoning signatures (`signature_delta`, `redacted_thinking`, `thoughtSignature`) keyed by bounded session/response digest without leaking host backend internals or growing unbounded in memory.
+- [x] **WIRE-01**: OpenAI `/v1/responses` endpoint supports streaming SSE (`response.created`, `response.output_text.delta`, `response.function_call_arguments.delta`, `response.completed`) and non-streaming JSON, tool calling, structured outputs, and bounded LRU/TTL in-memory `previous_response_id` conversation state reconstruction.
+- [x] **WIRE-02**: Google Gemini `/v1beta/models/{model}:generateContent` and `:streamGenerateContent` endpoints translate text, streaming SSE (`data:` chunks), function declarations/calls/responses, and JSON schema outputs over the already-allowlisted `generativelanguage.googleapis.com` host.
+- [x] **WIRE-03**: Bounded local reasoning-signature vault stores and restores opaque multi-turn reasoning signatures (`signature_delta`, `redacted_thinking`, `thoughtSignature`) keyed by bounded session/response digest without leaking host backend internals or growing unbounded in memory.
 
 ### Multimodal/Vision, New Backends & Hybrid Local Pre-Routing (Phase 7)
 
@@ -53,9 +53,9 @@
 | UI-02 | Phase 5 | Complete |
 | UI-03 | Phase 5 | Complete |
 | UI-04 | Phase 5 | Complete |
-| WIRE-01 | Phase 6 | Pending |
-| WIRE-02 | Phase 6 | Pending |
-| WIRE-03 | Phase 6 | Pending |
+| WIRE-01 | Phase 6 | Complete |
+| WIRE-02 | Phase 6 | Complete |
+| WIRE-03 | Phase 6 | Complete |
 | WIRE-04 | Phase 7 | Pending |
 | HYBR-01 | Phase 7 | Pending |
 | INTC-02 | Phase 8 | Pending |

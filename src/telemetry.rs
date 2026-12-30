@@ -192,7 +192,9 @@ impl TelemetryHub {
 pub fn protocol_label(protocol: ProviderProtocol) -> &'static str {
     match protocol {
         ProviderProtocol::OpenAiChat => "openai_chat",
+        ProviderProtocol::OpenAiResponses => "openai_responses",
         ProviderProtocol::AnthropicMessages => "anthropic_messages",
+        ProviderProtocol::GeminiGenerate => "gemini_generate",
     }
 }
 
