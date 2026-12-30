@@ -34,6 +34,8 @@
 
   let requests = [];
   let selectedRequestId = null;
+  let activeTlsCategory = null;
+  let poolMsgIsCustom = false;
   let autoScroll = true;
   let lastState = null;
   let lastConfig = null;
@@ -55,7 +57,7 @@
 
   function formatCompact(n) {
     const val = Number(n || 0);
-    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2).replace(/\.00$/, "")}M`;
+    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
     if (val >= 100_000) return `${Math.round(val / 1_000)}K`;
     if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
     return val.toLocaleString();
@@ -95,11 +97,16 @@
     return "ok";
   }
 
-  function setStatus(id, text, isErr) {
+  function setStatus(id, text, isErr, isSummary = false) {
     const el = $(id);
     if (!el) return;
     el.textContent = text;
-    el.className = "status-line " + (text ? (isErr ? "err" : "ok") : "");
+    el.className = "status-line mono " + (text ? (isErr ? "err" : "ok") : "");
+    if (id === "poolMsg") {
+      poolMsgIsCustom = !isSummary && Boolean(text);
+      const dot = $("poolStatusDot");
+      if (dot) dot.className = `dot-xs ${isErr ? "err" : "primary"}`;
+    }
   }
 
   function showAuthBanner(show) {
@@ -213,93 +220,192 @@
 
   function renderPool(pool) {
     $("kpiSticky").textContent = String(pool.sticky_sessions || 0);
-    $("poolModePill").textContent = pool.is_pool ? `${(pool.members || []).length} backends · pool` : "single backend";
+    const members = pool.members || [];
+    $("poolModePill").textContent = pool.is_pool ? `${members.length} backends · pool` : "single backend";
     const list = $("poolList");
     list.innerHTML = "";
-    for (const m of pool.members || []) {
+    members.forEach((m, idx) => {
       const ping = pingResults[m.backend];
       const tags = [];
-      if (m.primary) tags.push(`<span class="insp-chip primary">primary</span>`);
-      if (m.pinned) tags.push(`<span class="insp-chip ok">pinned</span>`);
-      if (m.drained) tags.push(`<span class="insp-chip err">drained</span>`);
-      if (m.shed) tags.push(`<span class="insp-chip warn">quota-shed</span>`);
+      if (m.primary) tags.push(`<span class="tint-chip primary">primary</span>`);
+      if (m.pinned) tags.push(`<span class="tint-chip ok">pinned</span>`);
+      if (m.drained) tags.push(`<span class="tint-chip err">drained</span>`);
+      if (m.shed) tags.push(`<span class="tint-chip warn">quota-shed</span>`);
       if (m.cooldown_remaining_secs > 0) {
-        tags.push(`<span class="insp-chip warn">cooldown ${m.cooldown_remaining_secs}s</span>`);
+        tags.push(`<span class="tint-chip warn">cooldown ${m.cooldown_remaining_secs}s</span>`);
       }
       if (ping) {
-        tags.push(`<span class="insp-chip ${ping.ok ? "ok" : "err"}">${ping.ok ? "ok" : "fail"} ${ping.latency_ms}ms</span>`);
+        tags.push(`<span class="tint-chip ${ping.ok ? "ok" : "err"}">${ping.ok ? "ok" : "fail"} ${ping.latency_ms}ms</span>`);
       }
       const w5 = m.window_5h;
       const w7 = m.window_7d;
-      const div = document.createElement("div");
-      div.className = "member";
-      div.innerHTML = `
+      const cls5 = barClass(w5.utilization_pct, w5.shed);
+      const cls7 = barClass(w7.utilization_pct, w7.shed);
+      const textCls5 = cls5 === "err" ? "text-crimson" : (cls5 === "warn" ? "text-amber" : "");
+      const textCls7 = cls7 === "err" ? "text-crimson" : (cls7 === "warn" ? "text-amber" : "");
+
+      let footerLabel = "Pool role";
+      let footerVal = `${m.pinned ? "sticky-pin" : (m.primary ? "primary" : "failover")} · rank #${idx + 1}`;
+      let footerValCls = "";
+      if (ping) {
+        footerLabel = m.backend === "vscode-lm" ? "Bridge status" : "CLI probe";
+        footerVal = ping.detail;
+        footerValCls = ping.ok ? "" : "text-crimson";
+      } else if (m.shed) {
+        footerLabel = "Shedding reason";
+        footerVal = w5.shed ? "5h threshold ≥ 90%" : "7d threshold ≥ 90%";
+        footerValCls = "text-amber";
+      } else if (m.drained) {
+        footerLabel = "Routing state";
+        footerVal = "manually drained";
+        footerValCls = "text-crimson";
+      }
+
+      const card = document.createElement("article");
+      card.className = "member";
+      card.innerHTML = `
         <div class="member-top">
-          <div class="member-name">${esc(backendLabel(m.backend))} <span class="text-secondary mono">(${esc(m.backend)})</span> ${tags.join(" ")}</div>
+          <div class="member-name">
+            <h3>${esc(backendLabel(m.backend))}</h3>
+            ${tags.join("")}
+          </div>
           <div class="actions">
             ${pool.is_pool ? `
-              <button class="btn-secondary btn-compact" type="button" data-act="pin" data-b="${esc(m.backend)}">${m.pinned ? "Unpin" : "Pin"}</button>
-              <button class="${m.drained ? "btn-secondary" : "btn-danger"} btn-compact" type="button" data-act="drain" data-b="${esc(m.backend)}" data-v="${!m.drained}">${m.drained ? "Undrain" : "Drain"}</button>
-              ${m.cooldown_remaining_secs > 0 ? `<button class="btn-secondary btn-compact" type="button" data-act="clear" data-b="${esc(m.backend)}">Clear Cooldown</button>` : ""}
+              <button class="btn-member" type="button" data-act="pin" data-b="${esc(m.backend)}">${m.pinned ? "Unpin" : "Pin"}</button>
+              <button class="btn-member ${m.drained ? "err" : "muted"}" type="button" data-act="drain" data-b="${esc(m.backend)}" data-v="${!m.drained}">${m.drained ? "Undrain" : "Drain"}</button>
+              ${m.cooldown_remaining_secs > 0 ? `<button class="btn-member warn" type="button" data-act="clear" data-b="${esc(m.backend)}">Clear Cooldown</button>` : ""}
             ` : ""}
-            <button class="btn-secondary btn-compact" type="button" data-act="ping" data-b="${esc(m.backend)}">Ping</button>
+            <button class="btn-member" type="button" data-act="ping" data-b="${esc(m.backend)}">Ping</button>
           </div>
         </div>
         <div class="bars">
-          <div class="bar-row">
-            <span>5h</span>
-            <progress class="meter ${barClass(w5.utilization_pct, w5.shed)}" value="${w5.utilization_pct}" max="100" aria-label="${esc(m.backend)} 5-hour request quota utilization"></progress>
-            <span>${w5.requests_used}/${w5.requests_limit || "∞"} req</span>
+          <div class="bar-block">
+            <div class="bar-meta">
+              <span class="text-secondary">5h window</span>
+              <span class="mono ${textCls5}">${w5.requests_used}/${w5.requests_limit || "∞"} req</span>
+            </div>
+            <progress class="meter ${cls5}" value="${w5.utilization_pct}" max="100" aria-label="${esc(m.backend)} 5-hour request quota utilization"></progress>
           </div>
-          <div class="bar-row">
-            <span>7d</span>
-            <progress class="meter ${barClass(w7.utilization_pct, w7.shed)}" value="${w7.utilization_pct}" max="100" aria-label="${esc(m.backend)} 7-day token quota utilization"></progress>
-            <span>${formatCompact(w7.tokens_used)}/${w7.tokens_limit ? formatCompact(w7.tokens_limit) : "∞"} tok</span>
+          <div class="bar-block">
+            <div class="bar-meta">
+              <span class="text-secondary">7d window</span>
+              <span class="mono ${textCls7}">${formatCompact(w7.tokens_used)}/${w7.tokens_limit ? formatCompact(w7.tokens_limit) : "∞"} tok</span>
+            </div>
+            <progress class="meter ${cls7}" value="${w7.utilization_pct}" max="100" aria-label="${esc(m.backend)} 7-day token quota utilization"></progress>
           </div>
         </div>
-        ${ping ? `<div class="text-secondary mono">${esc(ping.detail)}</div>` : ""}
+        <div class="member-footer">
+          <span class="text-secondary">${esc(footerLabel)}</span>
+          <span class="mono ${footerValCls}">${esc(footerVal)}</span>
+        </div>
       `;
-      list.appendChild(div);
+      list.appendChild(card);
+    });
+
+    const policy = $("poolPolicySummary");
+    if (policy) {
+      const stickyTtl = (lastConfig && lastConfig.sticky_ttl_secs != null) ? `${lastConfig.sticky_ttl_secs}s` : "300s";
+      const cooldown = (lastConfig && lastConfig.default_cooldown_secs != null) ? `${lastConfig.default_cooldown_secs}s` : "60s";
+      const order = members.map((m) => backendLabel(m.backend)).join(" → ") || "None";
+      policy.innerHTML = `
+        <span class="policy-kv"><span class="text-secondary">Sticky TTL</span><span class="mono">${esc(stickyTtl)}</span></span>
+        <span class="strip-divider" aria-hidden="true"></span>
+        <span class="policy-kv"><span class="text-secondary">Default Cooldown</span><span class="mono">${esc(cooldown)}</span></span>
+        <span class="strip-divider" aria-hidden="true"></span>
+        <span class="policy-kv"><span class="text-secondary">Priority Order</span><span class="mono">${esc(order)}</span></span>
+      `;
+    }
+
+    if (!poolMsgIsCustom) {
+      const activeCnt = members.filter((m) => !m.drained && !m.shed && !m.cooldown_remaining_secs).length;
+      const shedCnt = members.filter((m) => m.shed || m.cooldown_remaining_secs > 0).length;
+      const drainedCnt = members.filter((m) => m.drained).length;
+      const parts = [`${activeCnt} active`];
+      if (shedCnt > 0) parts.push(`${shedCnt} quota-shed`);
+      if (drainedCnt > 0) parts.push(`${drainedCnt} drained`);
+      setStatus("poolMsg", `${activeCnt > 0 ? "Pool healthy" : "Pool degraded"} · ${parts.join(", ")}`, activeCnt === 0, true);
     }
   }
 
   function renderHybridOverview(cfg) {
     const badge = $("hybridStatusBadge");
     const navBadge = $("navHybridState");
+    const pipeline = $("hybridPipeline");
     const grid = $("hybridOverview");
+    const rulesList = $("hybridRulesList");
     grid.innerHTML = "";
+    navBadge.hidden = true;
+
+    const checkIcon = `<svg class="icon-16 text-emerald" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>`;
+
     if (!cfg) {
       badge.className = "chip-mono";
       badge.textContent = "not configured";
-      navBadge.hidden = true;
+      pipeline.innerHTML = `
+        <div class="pipeline-steps">
+          <span class="pipeline-step">1. Incoming Turn</span>
+          <span class="pipeline-arrow" aria-hidden="true">→</span>
+          <span class="pipeline-step">2. Complexity Gate: unconfigured</span>
+          <span class="pipeline-arrow" aria-hidden="true">→</span>
+          <span class="pipeline-step">3. Subscription Pool</span>
+        </div>
+        <div class="pipeline-footer">
+          <span class="text-secondary">Configure a loopback Ollama or LM Studio endpoint to offload short turns locally</span>
+          <span class="text-secondary mono">Fail-open → Subscription Pool</span>
+        </div>
+      `;
       grid.innerHTML = `
         <div class="empty-state">
           <strong>Hybrid local pre-routing is not configured</strong>
           <span>Route short, simple turns to a loopback Ollama or LM Studio model before falling back to your paid subscription pool.</span>
         </div>
       `;
+      rulesList.innerHTML = `
+        <li>${checkIcon}<span>Short single-turn prompts routed locally once enabled</span></li>
+        <li>${checkIcon}<span>Tool calls &amp; JSON schemas bypassed directly to subscription pool</span></li>
+      `;
       return;
     }
-    badge.className = `insp-chip ${cfg.enabled ? "ok" : "warn"}`;
+
+    badge.className = `tint-chip ${cfg.enabled ? "ok" : "warn"}`;
     badge.textContent = cfg.enabled ? "enabled" : "disabled";
-    navBadge.hidden = true;
+
+    const toolRule = cfg.allow_tools ? "tools allowed" : "no tools";
+    pipeline.innerHTML = `
+      <div class="pipeline-steps">
+        <span class="pipeline-step">1. Incoming Turn</span>
+        <span class="pipeline-arrow" aria-hidden="true">→</span>
+        <span class="pipeline-step accent">2. Complexity Gate: &lt;= ${esc(cfg.max_prompt_chars)} chars · &lt;= ${esc(cfg.max_messages)} msgs · ${esc(toolRule)}</span>
+        <span class="pipeline-arrow" aria-hidden="true">→</span>
+        <span class="pipeline-step ${cfg.enabled ? "ok" : ""}">3. Local Ollama (${esc(cfg.model)})</span>
+      </div>
+      <div class="pipeline-footer">
+        <span class="text-secondary">Fallback behavior on gate miss, timeout, or loopback error</span>
+        <span class="text-secondary mono">Fail-open → Subscription Pool</span>
+      </div>
+    `;
 
     const cells = [
-      ["Loopback Endpoint", cfg.url],
-      ["Local Model", cfg.model],
-      ["Max Prompt Chars", String(cfg.max_prompt_chars)],
-      ["Max Messages", String(cfg.max_messages)],
-      ["Timeout", `${cfg.timeout_secs}s`],
-      ["Tool Turns", cfg.allow_tools ? "Allowed locally" : "Bypass to subscription pool"],
-      ["Structured JSON", cfg.allow_structured ? "Allowed locally" : "Bypass to subscription pool"],
-      ["Auth Token", cfg.token_configured ? "Configured (masked)" : "None"],
+      ["Loopback Endpoint", cfg.url, ""],
+      ["Local Model", cfg.model, "text-primary-accent"],
+      ["Max Prompt Chars", String(cfg.max_prompt_chars), ""],
+      ["Max Messages", String(cfg.max_messages), ""],
+      ["Timeout", `${cfg.timeout_secs}s`, ""],
+      ["Tool Turns", cfg.allow_tools ? "Allowed locally" : "Bypass to subscription pool", ""],
+      ["Structured JSON", cfg.allow_structured ? "Allowed locally" : "Bypass to subscription pool", ""],
+      ["Auth Token", cfg.token_configured ? "Configured (masked)" : "None", cfg.token_configured ? "" : "text-secondary"],
     ];
-    for (const [label, val] of cells) {
+    for (const [label, val, cls] of cells) {
       const box = document.createElement("div");
-      box.className = "insp-cell";
-      box.innerHTML = `<span class="insp-label">${esc(label)}</span><span class="insp-val-mono mono">${esc(val)}</span>`;
+      box.className = "insp-card";
+      box.innerHTML = `<span class="insp-label">${esc(label)}</span><span class="insp-val-mono mono ${cls}">${esc(val)}</span>`;
       grid.appendChild(box);
     }
+
+    rulesList.innerHTML = `
+      <li>${checkIcon}<span>Short single-turn prompts (&lt;= ${esc(cfg.max_prompt_chars)} chars, &lt;= ${esc(cfg.max_messages)} msgs) routed locally</span></li>
+      <li>${checkIcon}<span>${cfg.allow_tools ? "Tool-bearing turns eligible locally" : "Tool calls bypassed directly to subscription pool"}${cfg.allow_structured ? "; structured JSON allowed" : " &amp; JSON schemas bypassed"}</span></li>
+    `;
   }
 
   function renderTls(diag) {
@@ -307,7 +413,9 @@
     const kpiTls = $("kpiTls");
     kpiTls.textContent = String(total);
     kpiTls.className = `counter-val mono${total > 0 ? " text-amber" : ""}`;
-    $("tlsSummary").textContent = `${total} total failure(s)`;
+    const tlsSummary = $("tlsSummary");
+    tlsSummary.textContent = `${total} total failure(s)`;
+    tlsSummary.className = total > 0 ? "tint-chip warn" : "chip-mono";
     const navBadge = $("navTlsCount");
     navBadge.textContent = String(total);
     navBadge.hidden = total === 0;
@@ -315,16 +423,27 @@
     const catStrip = $("tlsCategories");
     catStrip.innerHTML = "";
     const cats = diag.by_category || {};
-    for (const [cat, count] of Object.entries(cats)) {
-      const el = document.createElement("span");
-      el.className = "insp-chip warn";
-      el.textContent = `${cat}: ${count}`;
-      catStrip.appendChild(el);
+    const catKeys = Object.keys(cats);
+    if (activeTlsCategory && !cats[activeTlsCategory]) {
+      activeTlsCategory = null;
+    }
+    for (const cat of catKeys) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `filter-chip${activeTlsCategory === cat ? " active" : ""}`;
+      btn.dataset.tlsCat = cat;
+      btn.setAttribute("aria-pressed", activeTlsCategory === cat ? "true" : "false");
+      btn.textContent = `${cat}: ${cats[cat]}`;
+      catStrip.appendChild(btn);
     }
 
     const list = $("tlsList");
     list.innerHTML = "";
-    const items = (diag.recent || []).slice().reverse();
+    const items = (diag.recent || [])
+      .slice()
+      .reverse()
+      .filter((ev) => !activeTlsCategory || ev.category === activeTlsCategory);
+
     if (items.length === 0) {
       list.innerHTML = `
         <div class="empty-state">
@@ -334,17 +453,26 @@
       `;
       return;
     }
+
+    const copyIcon = `<svg class="icon-16 text-secondary" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" fill="none" stroke="currentColor" stroke-width="1.7" /></svg>`;
+
     for (const ev of items) {
       const ts = ev.timestamp_unix_secs ? formatTime(ev.timestamp_unix_secs) : "";
-      const el = document.createElement("div");
+      const el = document.createElement("article");
       el.className = "tls-item";
       el.innerHTML = `
-        <div class="row-between">
-          <strong class="mono">${esc(ev.host)} · ${esc(ev.category)} ${ts ? `<span class="text-secondary">(${esc(ts)})</span>` : ""}</strong>
-          <button class="btn-secondary btn-compact" type="button" data-copy="${esc(ev.remediation)}">Copy Fix</button>
+        <div class="tls-item-head">
+          <div class="tls-item-title">
+            <span class="dot warn" aria-hidden="true"></span>
+            <span>${esc(ev.host)} · ${esc(ev.category)}</span>
+          </div>
+          ${ts ? `<span class="mono text-secondary">(${esc(ts)})</span>` : ""}
         </div>
         <div class="text-secondary mono">${esc(ev.alert_detail)}</div>
-        <div>${esc(ev.remediation)}</div>
+        <div class="tls-cmd-box">
+          <code>${esc(ev.remediation)}</code>
+          <button class="btn-inspector" type="button" data-copy="${esc(ev.remediation)}">${copyIcon}<span>Copy Fix</span></button>
+        </div>
       `;
       list.appendChild(el);
     }
@@ -729,6 +857,9 @@
         notes.push("local_preroute.token is configured (masked).");
       }
       setStatus("cfgMsg", notes.join(" "), false);
+      if (lastState && lastState.pool) {
+        renderPool(lastState.pool);
+      }
     } catch (err) {
       setStatus("cfgMsg", err.message, true);
     }
@@ -1016,14 +1147,25 @@
     }
   });
 
+  $("tlsCategories").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-tls-cat]");
+    if (!btn || !lastState || !lastState.tls_diagnostics) return;
+    const cat = btn.dataset.tlsCat;
+    activeTlsCategory = activeTlsCategory === cat ? null : cat;
+    renderTls(lastState.tls_diagnostics);
+  });
+
   $("tlsList").addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-copy]");
     if (!btn) return;
     navigator.clipboard?.writeText(btn.dataset.copy || "").catch(() => {});
-    btn.textContent = "Copied";
-    setTimeout(() => {
-      btn.textContent = "Copy Fix";
-    }, 1200);
+    const span = btn.querySelector("span");
+    if (span) {
+      span.textContent = "Copied";
+      setTimeout(() => {
+        span.textContent = "Copy Fix";
+      }, 1200);
+    }
   });
 
   $("unpinBtn").addEventListener("click", async () => {

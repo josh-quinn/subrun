@@ -305,24 +305,80 @@
             </div>
             <div class="panel-body">
               <div id="poolList" class="pool-grid"></div>
-              <div id="poolMsg" class="status-line" role="status" aria-live="polite"></div>
+            </div>
+            <div class="pool-policy-bar">
+              <div id="poolPolicySummary" class="pool-policy-items"></div>
+              <div class="pool-status-wrap" role="status" aria-live="polite">
+                <span id="poolStatusDot" class="dot-xs primary" aria-hidden="true"></span>
+                <span id="poolMsg" class="status-line mono"></span>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- VIEW 3: TLS DIAGNOSTICS -->
         <section id="view-tls" class="view-panel" role="tabpanel" aria-labelledby="tab-tls" hidden>
-          <div class="panel">
-            <div class="panel-head">
-              <div class="panel-title-group">
-                <h2>TLS Handshake Diagnostics</h2>
-                <span id="tlsSummary" class="chip-mono">0 total failure(s)</span>
+          <div class="split-65-35">
+            <section class="panel" aria-label="TLS Handshake Failure Events">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <h2>TLS Handshake Diagnostics</h2>
+                  <span id="tlsSummary" class="chip-mono">0 total failure(s)</span>
+                </div>
+                <div id="tlsCategories" class="category-strip" role="group" aria-label="Failure category filters"></div>
               </div>
-            </div>
-            <div class="panel-body">
-              <div id="tlsCategories" class="category-strip"></div>
-              <div id="tlsList" class="tls-scroll"></div>
-            </div>
+              <div class="panel-body">
+                <div id="tlsList" class="tls-scroll"></div>
+              </div>
+            </section>
+
+            <aside class="panel inspector-panel" aria-label="CA Trust and Interception">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <svg class="icon-18 text-primary-accent" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3L5 6v5.5c0 4.6 3 8.4 7 9.5 4-1.1 7-4.9 7-9.5V6l-7-3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                    <path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <h2>CA Trust &amp; Interception</h2>
+                </div>
+              </div>
+              <div class="inspector-shell">
+                <div class="insp-card">
+                  <span class="insp-label">Local MITM CA status</span>
+                  <div>
+                    <span class="ca-status-chip">
+                      <span class="dot-xs ok" aria-hidden="true"></span>
+                      <span>Active · Loopback Only</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div class="insp-card">
+                  <span class="insp-label">Allowlisted Intercept Hosts</span>
+                  <div class="host-chips">
+                    <span class="host-chip mono">api.anthropic.com</span>
+                    <span class="host-chip mono">api.openai.com</span>
+                    <span class="host-chip mono">generativelanguage.googleapis.com</span>
+                  </div>
+                </div>
+
+                <div class="insp-card">
+                  <span class="insp-label">Environment Trust Hints</span>
+                  <div class="hint-stack">
+                    <div class="hint-row mono">NODE_EXTRA_CA_CERTS</div>
+                    <div class="hint-row mono">SSL_CERT_FILE</div>
+                  </div>
+                </div>
+
+                <div class="inspector-privacy">
+                  <svg class="icon-18 text-primary-accent" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3L5 6v5.5c0 4.6 3 8.4 7 9.5 4-1.1 7-4.9 7-9.5V6l-7-3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                    <path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>Metadata-only · zero prompts or keys captured</span>
+                </div>
+              </div>
+            </aside>
           </div>
         </section>
 
@@ -332,15 +388,26 @@
             <div class="panel-head">
               <div class="panel-title-group">
                 <h2>Configuration &amp; Model Aliases</h2>
-                <span id="configPathLabel" class="text-secondary mono"></span>
+                <span id="configPathLabel" class="chip-mono"></span>
               </div>
               <div class="row">
                 <div class="segmented" role="group" aria-label="Configuration editor mode">
                   <button id="cfgModeFormBtn" class="seg-btn active" type="button" aria-pressed="true">Structured Form</button>
                   <button id="cfgModeJsonBtn" class="seg-btn" type="button" aria-pressed="false">Raw JSON</button>
                 </div>
-                <button id="reloadCfgBtn" class="btn-secondary" type="button">Reload</button>
-                <button id="saveCfgBtn" class="btn-primary" type="button">Validate &amp; Save</button>
+                <button id="reloadCfgBtn" class="btn-secondary" type="button">
+                  <svg class="icon-16" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>Reload</span>
+                </button>
+                <button id="saveCfgBtn" class="btn-primary" type="button">
+                  <svg class="icon-16" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8" />
+                    <path d="M8.5 12.2l2.3 2.3 4.7-4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>Validate &amp; Save</span>
+                </button>
               </div>
             </div>
 
@@ -400,7 +467,7 @@
                   </div>
                   <div class="field-row-2">
                     <div class="field">
-                      <label for="cfgHybridUrl">Loopback Endpoint URL</label>
+                      <label for="cfgHybridUrl">Endpoint URL</label>
                       <input id="cfgHybridUrl" type="text" placeholder="http://127.0.0.1:11434/v1/chat/completions" />
                     </div>
                     <div class="field">
@@ -428,7 +495,7 @@
                   <legend>Model Aliases</legend>
                   <div class="alias-head">
                     <span class="text-secondary">Map any incoming client model string to a specific subscription backend and target model.</span>
-                    <button id="addAliasBtn" class="btn-secondary" type="button">Add Alias</button>
+                    <button id="addAliasBtn" class="btn-secondary btn-compact" type="button">+ Add Alias</button>
                   </div>
                   <div id="cfgAliasesList" class="alias-list"></div>
                 </fieldset>
@@ -439,24 +506,80 @@
                 <textarea id="cfgEditor" spellcheck="false"></textarea>
               </div>
 
-              <div id="cfgMsg" class="status-line" role="status" aria-live="polite"></div>
+              <div class="cfg-footer-bar">
+                <span class="text-secondary mono">Stored bearer tokens preserved unless replacement or clear is selected · Atomic PUT /api/ui/config</span>
+                <div id="cfgMsg" class="status-line" role="status" aria-live="polite"></div>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- VIEW 5: HYBRID PRE-ROUTING OVERVIEW -->
         <section id="view-hybrid" class="view-panel" role="tabpanel" aria-labelledby="tab-hybrid" hidden>
-          <div class="panel">
-            <div class="panel-head">
-              <div class="panel-title-group">
-                <h2>Hybrid Local Pre-Routing</h2>
-                <span id="hybridStatusBadge" class="chip-mono">not configured</span>
+          <div class="split-65-35">
+            <section class="panel" aria-label="Hybrid Local Pre-Routing Configuration">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <h2>Hybrid Local Pre-Routing</h2>
+                  <span id="hybridStatusBadge" class="chip-mono">not configured</span>
+                </div>
+                <button id="hybridEditBtn" class="btn-primary" type="button">
+                  <svg class="icon-16" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                    <circle cx="16" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="1.8" />
+                    <circle cx="10" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="1.8" />
+                    <circle cx="18" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="1.8" />
+                  </svg>
+                  <span>Edit in Configuration</span>
+                </button>
               </div>
-              <button id="hybridEditBtn" class="btn-primary" type="button">Edit in Configuration</button>
-            </div>
-            <div class="panel-body">
-              <div id="hybridOverview" class="hybrid-grid"></div>
-            </div>
+              <div class="panel-body">
+                <div id="hybridPipeline" class="pipeline-card"></div>
+                <div id="hybridOverview" class="hybrid-grid"></div>
+              </div>
+            </section>
+
+            <aside class="panel inspector-panel" aria-label="Pre-Route Policy and Guardrails">
+              <div class="panel-head">
+                <div class="panel-title-group">
+                  <svg class="icon-18 text-primary-accent" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 20v-7l-5-6M12 13l5-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M6 10V6h4M14 6h4v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <h2>Pre-Route Policy &amp; Guardrails</h2>
+                </div>
+              </div>
+              <div class="inspector-shell">
+                <div class="insp-card">
+                  <div class="row-between">
+                    <span class="insp-val-head">Loopback Isolation</span>
+                    <span class="insp-chip ok">enforced</span>
+                  </div>
+                  <span class="text-secondary mono">127.0.0.1 / ::1 only · SSRF blocked</span>
+                </div>
+
+                <div class="insp-card">
+                  <div class="row-between">
+                    <span class="insp-val-head">Automatic Fail-Open</span>
+                    <span class="insp-chip primary">active</span>
+                  </div>
+                  <span class="text-secondary">Errors or timeouts seamlessly fall back to your subscription pool</span>
+                </div>
+
+                <div class="insp-card">
+                  <span class="insp-val-head">Eligibility Rules</span>
+                  <ul id="hybridRulesList" class="rules-list"></ul>
+                </div>
+
+                <div class="inspector-privacy">
+                  <svg class="icon-18 text-primary-accent" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3L5 6v5.5c0 4.6 3 8.4 7 9.5 4-1.1 7-4.9 7-9.5V6l-7-3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                    <path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>Metadata-only · zero prompts or keys captured</span>
+                </div>
+              </div>
+            </aside>
           </div>
         </section>
       </main>

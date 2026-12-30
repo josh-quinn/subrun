@@ -2,8 +2,12 @@
 
 **Audited Artifacts:**
 - Live server: `subrun serve --backend claude --ui 127.0.0.1:18789` (`src/ui/{dashboard.html,app.css,app.js}`)
-- Stitch reference: `projects/6895251260321712704/screens/45b21356194a45b3bd129e6e014125dc` (`docs/stitch_subrun_control_plane_v2.0/{screen.png,code.html,DESIGN.md}`)
-- Design system asset: `assets/d904b2db772c4a248ed93498751ad38d`
+- Stitch references (all 5 workspace views generated under design system `assets/d904b2db772c4a248ed93498751ad38d` in project `6895251260321712704`):
+  - Live Traffic & Inspector: `screens/45b21356194a45b3bd129e6e014125dc`
+  - Pool & Quotas: `screens/4077f03c00e641558df19a2a02ba5522`
+  - TLS Diagnostics: `screens/485383b395fa45e29f1f067558e446f0`
+  - Config & Aliases: `screens/da122e0977f646e09c6eec49e9e08cb3`
+  - Hybrid Pre-Routing: `screens/6bd4ab58dfe14a3c9ca0b7c96713d0b1`
 
 ## 1. Visual Parity Against Stitch (`screen.png` & `code.html`)
 
@@ -16,6 +20,10 @@
 | Request Stream Table | Inner double-bordered `.table-wrap`, uppercase `11px` headers, boxed status pills | Flush `border-b` card header, full-bleed table, Title-case headers, right-aligned Latency/Tokens, `#1C2430` + `2px` `#57F1DB` active row, clean colored status text | Exact match |
 | Request Inspector | Uppercase labels, single-color progress bar, privacy footer outside body | Teal `manage_search` icon + `Copy Summary`, inset Request ID card, 2×2 grid (`Routing Decision` in `#57F1DB`), two-tone teal+amber `<progress>` bar (zero inline `style=`), `Stop Reason` + `#57F1DB` `Tool Calls`, inset shield footer | Exact match |
 | Radii & Typography | `10px`/`8px`/`6px`/`999px` rounded shapes | Exact Stitch `code.html` radii (`8px` panels, `4px` controls/insets, `2px` chips) + Geist / Geist Mono tabular scale | Exact match |
+| Pool & Quotas View | Auto-fit cards, 3-col cramped bars, no failover bar | 2-col `#1C2430` inset cards, tinted semantic chips, stacked 5h/7d quota meters, per-card probe/role footer, flush bottom failover policy & status bar | Exact match |
+| TLS Diagnostics View | Single full-width card, plain text remediation | 65/35 split: left amber-accented incident cards with interactive category filter chips & `#0D1117` `#57F1DB` command box + `Copy Fix`; right `CA Trust & Interception` panel | Exact match |
+| Config & Aliases View | Plain path label, text-only action buttons | Mono path chip, icon-paired `Reload` & `Validate & Save` CTAs, `#1C2430` inset fieldsets with `#151B23` tiles/inputs, `+ Add Alias`, bottom atomic-save notice | Exact match |
+| Hybrid Pre-Routing View | Single flat grid without pipeline or guardrails | 65/35 split: left 3-step horizontal routing pipeline (`Incoming -> Complexity Gate -> Local Ollama` + fail-open footer) + 2×4 spec grid; right `Pre-Route Policy & Guardrails` panel | Exact match |
 
 ## 2. Structured Design Critique (`design-critique` Skill)
 

@@ -268,6 +268,7 @@ test("returns 400 on malformed JSON, 404 on unknown routes/missing models, and 4
 
     const oversizedStatus = await new Promise((resolve, reject) => {
       let done = false;
+      let gotResponse = false;
       const finish = (value) => {
         if (!done) {
           done = true;
@@ -287,6 +288,7 @@ test("returns 400 on malformed JSON, 404 on unknown routes/missing models, and 4
           },
         },
         (res) => {
+          gotResponse = true;
           let body = "";
           res.on("data", (chunk) => {
             body += chunk.toString("utf8");
@@ -304,24 +306,28 @@ test("returns 400 on malformed JSON, 404 on unknown routes/missing models, and 4
         }
       );
       req.on("error", (err) => {
-        if (!done && err.code !== "EPIPE" && err.code !== "ECONNRESET") {
+        if (!done && !(gotResponse && (err.code === "EPIPE" || err.code === "ECONNRESET"))) {
           done = true;
           reject(err);
         }
       });
+      // Write exactly MAX_BODY_BYTES then end with 1 overflow byte so the server
+      // never closes a socket with unread megabytes in the macOS TCP receive buffer.
       const chunk = Buffer.alloc(1024 * 1024, "a");
-      const count = Math.ceil((MAX_BODY_BYTES + 1) / chunk.length);
+      const fullChunks = Math.floor(MAX_BODY_BYTES / chunk.length);
       let i = 0;
+      let ended = false;
       const writeNext = () => {
-        while (!done && i < count) {
+        while (!done && !gotResponse && i < fullChunks) {
           i += 1;
           if (!req.write(chunk)) {
             req.once("drain", writeNext);
             return;
           }
         }
-        if (!done) {
-          req.end();
+        if (!done && !gotResponse && !ended) {
+          ended = true;
+          req.end(Buffer.from("!"));
         }
       };
       writeNext();
