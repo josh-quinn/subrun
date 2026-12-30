@@ -1,10 +1,12 @@
-# Rootless Non-`CAP_NET_ADMIN` Linux Interception (`INTC-02`)
+# Rootless Linux interception (no `CAP_NET_ADMIN` or host `root`)
 
-`subrun` supports intercepting AI API traffic from Linux processes and unprivileged containers **without granting `CAP_NET_ADMIN` to any Docker container or running as host `root`**.
+This guide shows how to intercept AI API traffic from Linux containers and compiled Linux binaries without granting `CAP_NET_ADMIN` to a Docker container and without running as `root` on the host.
 
-## Option A: `subrun container --rootless` (Zero Sidecar, `--cap-drop=ALL`)
+## Option A: `subrun container --rootless`
 
-Runs the target container directly with `--cap-drop=ALL` and `--security-opt=no-new-privileges:true`, mounting only the ephemeral public CA certificates read-only and injecting `host.docker.internal` Tier 1 + Tier 2 proxy environment variables:
+Use this option when the tools inside your container honor `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, or `HTTPS_PROXY`.
+
+`subrun container --rootless` runs the target container directly with `--cap-drop=ALL` and `--security-opt=no-new-privileges:true`, skips the `NET_ADMIN` sidecar, mounts only the ephemeral public CA certificates read-only, and injects `host.docker.internal` Tier 1 and Tier 2 proxy environment variables:
 
 ```bash
 subrun container --rootless --backend claude -- \
@@ -12,13 +14,15 @@ subrun container --rootless --backend claude -- \
   curl -sS https://api.openai.com/v1/models
 ```
 
-All container hardening invariants still apply fail-closed (rejects `--privileged`, `--network`/`--net`, `--env-file`, `--cap-add=NET_ADMIN|ALL`, real API keys, and host credential mounts).
+All container security checks remain active fail-closed (blocking host-escape flags, user `-e` proxy/CA/API-key overrides, and host or credential bind mounts after symlink canonicalization).
 
-## Option B: `deploy/linux/rootless-netns.sh` (Hardcoded Port-443 Binaries Without Host Root)
+## Option B: `deploy/linux/rootless-netns.sh` for hardcoded port-443 binaries
 
-For static Linux binaries (Go/Rust) that ignore `HTTPS_PROXY` and `OPENAI_BASE_URL`, use an unprivileged Linux user+network namespace (`unshare -Urn`) paired with `slirp4netns`, or syscall-level `graftcp`:
+Some static Linux binaries (such as Go or Rust tools) ignore `HTTPS_PROXY` and base URL variables and connect directly to TCP port `443`.
 
-1. Start `subrun serve` with transparent SNI listening:
+`deploy/linux/rootless-netns.sh` wraps the binary inside an unprivileged Linux user and network namespace (`unshare -Urn`) paired with `slirp4netns` (a user-space virtual network interface that maps the host loopback to `10.0.2.2`), or syscall-level `graftcp`. Neither requires host `root`.
+
+1. Start `subrun serve` with `--transparent-bind` and a CA directory:
 
    ```bash
    subrun serve --backend claude \
@@ -28,27 +32,32 @@ For static Linux binaries (Go/Rust) that ignore `HTTPS_PROXY` and `OPENAI_BASE_U
      --transparent-bind 127.0.0.1:8443
    ```
 
-2. Dry-run preview (works on macOS or Linux):
+2. Preview the exact namespace commands without running them (works on macOS or Linux):
 
    ```bash
    ./deploy/linux/rootless-netns.sh --dry-run \
      --engine slirp4netns \
+     --mitm-port 8788 \
      --transparent-port 8443 \
      --ca-bundle /tmp/subrun-ca/subrun-ca-bundle.pem \
      -- /path/to/hardcoded-binary
    ```
 
-3. Run live on Linux (requires `unshare` + `slirp4netns` or `graftcp`; zero host `root` required):
+3. Run the binary live on Linux (requires `unshare` and `slirp4netns`, or `graftcp`):
 
    ```bash
    ./deploy/linux/rootless-netns.sh \
      --engine auto \
+     --mitm-port 8788 \
      --transparent-port 8443 \
      --ca-bundle /tmp/subrun-ca/subrun-ca-bundle.pem \
      -- /path/to/hardcoded-binary
    ```
 
-### Security Properties
+## Security properties of `rootless-netns.sh`
 
-- Any `iptables` DNAT rule executes strictly inside the unprivileged `unshare -Urn` user namespace — never in the host network namespace or in a privileged Docker container.
-- Only `api.openai.com`, `api.anthropic.com`, and `generativelanguage.googleapis.com` terminate TLS inside `subrun`; all other port-443 traffic passes through untouched with `is_blocked_passthrough_ip` SSRF guards active.
+- **Namespace-local firewall only.** All `iptables` and `ip6tables` rules execute inside the unprivileged `unshare -Urn` namespace, never in the host network namespace.
+- **Scoped host access (`10.0.2.2`).** Inside the namespace, traffic to `10.0.2.2` is allowed only on `--mitm-port` and `--transparent-port`; all other host-loopback ports are rejected.
+- **QUIC and IPv6 bypass blocked.** Outbound IPv4 UDP port `443`, IPv6 TCP port `443`, and IPv6 UDP port `443` are dropped so clients cannot bypass interception over HTTP/3 or IPv6.
+- **Private FIFO and capability drop.** The readiness FIFO is created inside a `0700` `mktemp -d` directory (`0600` FIFO), and `setpriv --bounding-set -all --no-new-privs --inh-caps -all --ambient-caps -all` drops namespace capabilities before executing the target binary when `setpriv` is installed.
+- **Allowlisted TLS only.** `subrun` terminates TLS only for `api.openai.com`, `api.anthropic.com`, and `generativelanguage.googleapis.com`; all other port-443 traffic passes through untouched with non-global IP SSRF guards active.

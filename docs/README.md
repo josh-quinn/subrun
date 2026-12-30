@@ -1,22 +1,30 @@
-# subrun Documentation
+# subrun documentation
 
-This directory holds operational, configuration, and architectural documentation for `subrun`, a zero-fork Rust AI subscription proxy runner.
+`subrun` documentation follows the Diátaxis structure so you can find the right document for what you are doing right now.
 
-## Quick Links
+## Choose a guide
 
-- **Installing & building from source**: See [Install in README.md](../README.md#install) and [RELEASING.md](../RELEASING.md) for checksum and GitHub artifact attestation verification.
-- **Starting & using `subrun`**: See [60-Second Quickstarts in README.md](../README.md#60-second-quickstarts) and the full operational walkthrough in [RUNBOOK.md](RUNBOOK.md).
-- **CLI & configuration reference**: See [CONFIGURATION.md](CONFIGURATION.md) and [`config.example.json`](../config.example.json).
-- **Qubes OS & isolated VM deployment**: See [deploy/qubes/QUBES.md](../deploy/qubes/QUBES.md).
-- **VS Code `vscode.lm` bridge extension**: See [extensions/subrun-lm-bridge/README.md](../extensions/subrun-lm-bridge/README.md).
-- **Architecture, security assessment & ADRs**: See [DESIGN.md](../DESIGN.md), [SECURITY_ASSESSMENT.md](SECURITY_ASSESSMENT.md), [GOVERNANCE.md](../GOVERNANCE.md), and [adr/README.md](adr/README.md).
+| Goal | Document | Mode |
+| --- | --- | --- |
+| Build `subrun` and run your first proxied call from scratch | [Getting started](GETTING-STARTED.md) | Tutorial |
+| Understand the trust zones, 5 interception tiers, tool bridging, and routing | [How subrun works](HOW-IT-WORKS.md) | Explanation |
+| Follow step-by-step recipes for macOS, Electron, Docker, pooling, UI, and VMs | [Operator runbook](RUNBOOK.md) | How-to |
+| Look up every CLI flag, `config.json` key, env var, route, and default | [Configuration reference](CONFIGURATION.md) | Reference |
 
-## Using `subrun` Securely
+## Specialized deployment and architecture docs
 
-See [Security Model in README.md](../README.md#security-model) and [SECURITY.md](../SECURITY.md) for the full threat model and vulnerability reporting process. Key rules when operating `subrun`:
+- [Rootless Linux interception](../deploy/linux/ROOTLESS.md): `subrun container --rootless` and `deploy/linux/rootless-netns.sh` without `CAP_NET_ADMIN` or host `root`.
+- [Native macOS Tier 5 redirection](../deploy/macos/MACOS_TIER5.md): scoped `pf` anchors (`subrun macos-pf`) and Apple `NETransparentProxyProvider`.
+- [Qubes OS and detonation VMs](../deploy/qubes/QUBES.md): `ProxyVM` `nftables` redirect, air-gapped `qrexec`, and Lima/QEMU Unix-socket bridges.
+- [VS Code LM bridge extension](../extensions/subrun-lm-bridge/README.md): zero-dependency loopback bridge for `vscode.lm` models.
+- [Security assessment and threat model](SECURITY_ASSESSMENT.md): trust boundaries, `T1` through `T11` controls, and deployment hardening checklist.
+- [Architecture design](../DESIGN.md) and [Architecture decision records](adr/README.md): engineering rationale and historical decisions.
+- [Releasing and artifact verification](../RELEASING.md): checksums, SPDX SBOM, and Sigstore build provenance checks.
 
-1. **Keep real credentials on the trusted host**: Never pass real `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, or host credential directories (`~/.claude`, `~/.copilot`, `~/.gemini`, `~/.ssh`, `~/.aws`) into untrusted targets or containers. Targets receive only the dummy key `sk-subrun-local`.
-2. **Leave private passthrough disabled**: Do not relax default SSRF blocking (`allow_private_passthrough = false`) when proxying untrusted software; only `api.openai.com`, `api.anthropic.com`, and `generativelanguage.googleapis.com` terminate TLS.
-3. **Restrict socket permissions**: Keep `--unix-mode` non-world-writable (e.g., `0600`) and keep `vscode_lm.url` bound to loopback (`127.0.0.1` / `localhost` / `[::1]`) with a generated bearer token.
-4. **Drop IPv6 leaks on Qubes ProxyVMs**: Keep the default `--ipv6-mode drop` when running `deploy/qubes/proxyvm-redirect.sh`.
-5. **Report vulnerabilities privately**: Use [GitHub Private Vulnerability Reporting](https://github.com/josh-quinn/subrun/security/advisories/new) as described in [SECURITY.md](../SECURITY.md).
+## Five rules for running subrun securely
+
+1. **Keep real credentials on the trusted host.** Never pass real provider API keys or host credential directories (`~/.claude`, `~/.copilot`, `~/.gemini`, `~/.ssh`, `~/.aws`, `~/.config`) into untrusted targets or containers. Targets receive only `sk-subrun-local`.
+2. **Keep private passthrough disabled.** Leave `allow_private_passthrough = false` so non-AI connections cannot pivot to loopback, RFC 1918, or link-local addresses.
+3. **Lock down Unix sockets and the Control UI.** Place `--unix-bind` sockets inside a `0700` directory with `--unix-mode 0600`. Bind `--ui` strictly to loopback (`127.0.0.1:<port>`).
+4. **Block IPv6 and QUIC leaks in transparent deployments.** Keep `--ipv6-mode drop` (default) on Qubes ProxyVMs and macOS `pf` anchors so clients cannot bypass TCP port 443 redirection over IPv6 or HTTP/3 (UDP port 443).
+5. **Report security issues privately.** Use [GitHub Private Vulnerability Reporting](https://github.com/josh-quinn/subrun/security/advisories/new) as described in [SECURITY.md](../SECURITY.md).

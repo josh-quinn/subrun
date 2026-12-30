@@ -1,14 +1,29 @@
-# Native macOS Tier 5 Transparent Interception (`INTC-01`)
+# Native macOS Tier 5 transparent interception
 
-macOS Tier 5 intercepts stubborn native macOS binaries (e.g., compiled Go/Rust tools running directly on macOS outside Docker) that ignore `HTTPS_PROXY`, `OPENAI_BASE_URL`, and `ANTHROPIC_BASE_URL`.
+Use macOS Tier 5 when a compiled macOS binary runs directly on your Mac (outside Docker) and ignores `HTTPS_PROXY`, `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, and `GOOGLE_GEMINI_BASE_URL`.
 
-> **Trust store note:** Transparent redirection redirects TCP/443 packets into `subrun serve --transparent-bind 127.0.0.1:8443`, where `subrun` terminates TLS strictly for `api.openai.com`, `api.anthropic.com`, and `generativelanguage.googleapis.com`. The target binary still must trust `subrun`'s ephemeral public CA (via `SSL_CERT_FILE` or temporary macOS Keychain trust). Binaries with hardcoded leaf/SPKI certificate pinning will fail closed and surface in `/healthz` + the Phase 5 UI TLS Diagnostics panel.
+> **Trust store requirement.** Transparent redirection sends TCP port `443` packets to `subrun serve --transparent-bind 127.0.0.1:8443`, where `subrun` terminates TLS strictly for `api.openai.com`, `api.anthropic.com`, and `generativelanguage.googleapis.com`. The target binary must still trust `subrun`'s ephemeral public CA (via `SSL_CERT_FILE` or temporary macOS Keychain trust). Binaries that hardcode leaf or SPKI pins fail closed and appear in `/healthz` and the Control Plane **TLS Diagnostics** view.
 
-## Mode A: Scoped `pf` Anchor (Available Immediately on Any macOS)
+## Mode A: Scoped `pf` anchor (works immediately on any macOS)
 
-Uses macOS's built-in `pf` packet filter inside a dedicated anchor (`com.subrun.transparent`) scoped **only** to resolved public IPs of the 3 allowlisted AI API hosts — never wildcard port-443 hijacking — and excludes `subrun`'s own UID (`user != <uid>`) so proxy egress never loops.
+macOS includes a kernel packet filter called `pf`. A `pf` **anchor** is an isolated sub-ruleset that you can load and flush cleanly without rewriting the rest of `/etc/pf.conf`.
 
-1. Start `subrun serve` as a dedicated user (or note your UID for loop exclusion when running targets under a separate user):
+`subrun` scopes its anchor (`com.subrun.transparent`) strictly to the resolved public IP addresses of the 3 allowlisted AI API hosts (never wildcard port `443`), drops IPv4 and IPv6 UDP port `443` (QUIC) to prevent HTTP/3 bypass, and excludes the UID running `subrun serve` (`user != <exclude_uid>`) so `subrun`'s own outbound requests never loop back into itself.
+
+### One-time `/etc/pf.conf` anchor registration
+
+Verify that `/etc/pf.conf` loads the `com.subrun.transparent` anchor (both `rdr-anchor` and `anchor`). If these two lines are missing, add them to `/etc/pf.conf` and reload with `sudo pfctl -f /etc/pf.conf`:
+
+```text
+rdr-anchor "com.subrun.transparent"
+anchor "com.subrun.transparent"
+```
+
+`deploy/macos/subrun-pf-redirect.sh` checks `/etc/pf.conf` on live load and prints a warning if the anchor is not referenced.
+
+### Load and flush the anchor
+
+1. Start `subrun serve` with `--transparent-bind`:
 
    ```bash
    subrun serve --backend claude \
@@ -18,40 +33,46 @@ Uses macOS's built-in `pf` packet filter inside a dedicated anchor (`com.subrun.
      --transparent-bind 127.0.0.1:8443
    ```
 
-2. Preview and syntax-validate the generated `pf` anchor rules (no `sudo` required):
+2. Preview and syntax-check the generated `pf` rules without `sudo`:
 
    ```bash
-   subrun macos-pf --port 8443 --exclude-uid "$(id -u)" --dry-run
-   # Or via the shell helper (also validates syntax with /sbin/pfctl -nvf -):
    ./deploy/macos/subrun-pf-redirect.sh --port 8443 --exclude-uid "$(id -u)" --dry-run
+   # Or render directly from the subrun CLI:
+   subrun macos-pf --port 8443 --exclude-uid "$(id -u)" --dry-run
    ```
 
-3. Load the anchor (requires `sudo` on macOS):
+3. Load the anchor with `sudo` (`--exclude-uid` defaults to `${SUDO_UID:-$(id -u)}` so running under `sudo` excludes your normal macOS user rather than `root`):
 
    ```bash
-   sudo ./deploy/macos/subrun-pf-redirect.sh --port 8443 --exclude-uid "$(id -u)"
+   sudo ./deploy/macos/subrun-pf-redirect.sh --port 8443
    ```
 
-4. Flush cleanly when done:
+4. Flush the anchor cleanly when finished:
 
    ```bash
    sudo ./deploy/macos/subrun-pf-redirect.sh --flush
    ```
 
-> **Loop-prevention note:** macOS `pf` matches `user != <exclude_uid>`. Run `subrun serve` under one macOS user (e.g., `_subrun` or your normal user) and the target binary under a different UID, OR run untrusted binaries in `subrun container` where container netns separation prevents self-redirection without a second macOS user.
+> **Loop prevention.** Because `pf` filters by `user != <exclude_uid>`, run `subrun serve` under one macOS user (such as your normal user or a dedicated `_subrun` user) and run the target binary under a different UID. If you prefer single-user operation without a second UID, run the binary inside `subrun container`.
 
-## Mode B: Apple `NETransparentProxyProvider` System Extension (Production macOS Enterprise/Signed Path)
+## Mode B: Apple `NETransparentProxyProvider` System Extension
 
-`deploy/macos/SubrunTransparentProxyProvider.swift` provides the native Apple `NetworkExtension` System Extension implementation that matches outbound TCP/443 flows by exact SNI/hostname (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) and returns `false` for all other hosts so macOS routes non-AI traffic directly without `pf` IP table refreshes.
+`deploy/macos/SubrunTransparentProxyProvider.swift` implements Apple's `NETransparentProxyProvider` API for signed macOS deployments.
 
-### Apple Codesigning & Entitlement Prerequisites (Honest Verification Boundary)
+Key controls in `SubrunTransparentProxyProvider.swift`:
 
-Running `NETransparentProxyProvider` live on macOS with SIP enabled **cannot** be done with ad-hoc signing; it requires:
+- Scopes `includedNetworkRules` strictly to outbound TCP port `443` (`0.0.0.0:443` and `[::]:443`) and excludes loopback (`127.0.0.0/8`, `::1/128`).
+- Inspects `flow.metaData.sourceAppAuditToken` via `audit_token_to_euid` and declines flows originating from the configured `excludedUid` (preventing self-interception loops).
+- Matches exact allowlisted AI hostnames (and optional `allowlistedIps`) and returns `false` for all other hosts so macOS routes non-AI traffic directly.
 
-1. An active paid **Apple Developer Program** membership (`Developer ID Application` signing certificate).
-2. A macOS host `.app` bundle embedding the `.systemextension` with the restricted entitlement:
+### Apple signing prerequisites
+
+With macOS System Integrity Protection (SIP) enabled, running `NETransparentProxyProvider` live requires:
+
+1. An active paid Apple Developer Program account (`Developer ID Application` certificate).
+2. A macOS host `.app` bundle embedding the `.systemextension` with restricted entitlements:
    - `com.apple.developer.networking.networkextension`: `["app-proxy-provider-systemextension"]`
    - `com.apple.developer.system-extension.install`: `true`
-3. Apple notarization (`xcrun notarytool`) and explicit user approval in **System Settings → Privacy & Security → Network Extensions**.
+3. Apple notarization (`xcrun notarytool`) and user approval in **System Settings -> Privacy & Security -> Network Extensions**.
 
-In CI and unsigned developer builds, `SubrunTransparentProxyProvider.swift` is syntax-verified (`swiftc -parse`), while the Rust `pf` rule generator (`src/macos_tier5.rs`) and `subrun-pf-redirect.sh` are syntax-verified against `/sbin/pfctl -nvf -` and unit/integration tested in `tests/phase8_interception_tests.rs`.
+In CI and unsigned builds, `SubrunTransparentProxyProvider.swift` is syntax-verified with `swiftc -parse`, while `src/macos_tier5.rs` and `deploy/macos/subrun-pf-redirect.sh` are verified against `/sbin/pfctl -nvf -` and automated tests in `tests/phase8_interception_tests.rs` and `tests/phase10_security_tests.rs`.

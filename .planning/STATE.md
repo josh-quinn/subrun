@@ -4,18 +4,18 @@ milestone: v2.0
 milestone_name: Control Plane UI, Next-Gen Protocols & Advanced Interception
 current_phase: 12
 current_phase_name: Human-Grade Documentation Overhaul
-status: planning
-stopped_at: Phase 11 (Google Stitch Control-Plane UX & UI Redesign) completed with Stitch Option 2 implementation, live Chromium visual/a11y audit, and all tests passing; ready for Phase 12
-last_updated: "2026-12-30T18:40:00.000Z"
+status: milestone_complete
+stopped_at: Phase 12 (Human-Grade Documentation Overhaul) completed with Diátaxis docs, unslop pass, 12-VERIFICATION.md, and CodeQL #17/#18 fix; Milestone v2.0 ready for audit-milestone and v2.0.0 release
+last_updated: "2026-12-30T19:00:00.000Z"
 last_activity: 2026-12-30
-last_activity_desc: Completed Phase 11 Google Stitch Control-Plane UX & UI Redesign (DESIGN.md, 11-UI-SPEC.md, 11-UI-REVIEW.md, src/ui/ Option 2 Left Rail + Master-Detail Observatory)
-state_head: a265775
+last_activity_desc: Completed Phase 12 Human-Grade Documentation Overhaul (DOC-01..03, 12-VERIFICATION.md, CodeQL #17/#18 fix)
+state_head: 3045959
 progress:
   total_phases: 8
-  completed_phases: 7
+  completed_phases: 8
   total_plans: 8
-  completed_plans: 7
-  percent: 88
+  completed_plans: 8
+  percent: 100
 ---
 
 # Project State
@@ -29,10 +29,10 @@ See: .planning/PROJECT.md (updated 2026-12-30)
 
 ## Current Position
 
-Phase: 12 of 12 (Human-Grade Documentation Overhaul — ready to start)
-Plan: 7/8 v2.0 phases complete
-Status: Phase 11 complete — ready to start Phase 12
-Last activity: 2026-12-30 — Completed Phase 11 Google Stitch Control-Plane UX & UI Redesign (Stitch Option 2 Left Rail + Master-Detail Observatory, live Chromium visual & WCAG 2.2 AA audit)
+Phase: 12 of 12 (Human-Grade Documentation Overhaul — complete)
+Plan: 8/8 v2.0 phases complete
+Status: All Milestone v2.0 phases complete — ready for pre-`v2.0.0` audit and release tag
+Last activity: 2026-12-30 — Completed Phase 12 Human-Grade Documentation Overhaul (`DOC-01..03`, `141` Rust + `10` Node tests passing, CodeQL `#17`/`#18` fixed)
 
 
 ## Performance Metrics
@@ -80,10 +80,10 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-12-30 18:40
-Stopped at: Phase 11 complete (`11-UI-REVIEW.md` passed); ready for Phase 12 (`Human-Grade Documentation Overhaul`)
+Last session: 2026-12-30 19:00
+Stopped at: Phase 12 complete (`12-VERIFICATION.md` passed); all Milestone v2.0 phases (5–12) complete
 Resume file: .planning/HANDOFF.md
 
 ## Operator Next Steps
 
-- Merge the Phase 11 PR once CI passes, then start Phase 12 (`Human-Grade Documentation Overhaul`) and pre-`v2.0.0` milestone audit.
+- Run Milestone v2.0 audit (`gsd-audit-milestone`), review remaining CodeQL `#12`/`#13`/`#16` false-positive alert disposition, bump `Cargo.toml` to `2.0.0`, and tag `v2.0.0`.

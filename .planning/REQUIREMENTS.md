@@ -48,9 +48,9 @@
 
 ### Human-Grade Documentation Overhaul (Phase 12)
 
-- [ ] **DOC-01**: Complete Diátaxis documentation overhaul (Getting Started tutorials, How-To runbooks, Configuration/CLI reference, Architecture/How-It-Works explanation) via GSD `docs-update` so any user with zero prior context can install, configure, run, deploy, and troubleshoot every `subrun` feature with zero gaps of assumed knowledge.
-- [ ] **DOC-02**: Pass `technical-writing` and `unslop` editorial review across all user-facing Markdown (`README.md`, `docs/*.md`, `deploy/*/*.md`, `extensions/subrun-lm-bridge/README.md`) to remove AI slop, filler, and unexplained jargon.
-- [ ] **DOC-03**: Fact-verify 100% of commands, flags, defaults, JSON schemas, env vars, and file paths against live source code (`gsd-doc-verifier`), producing `.planning/phases/12-human-grade-documentation-overhaul/12-VERIFICATION.md` with zero stale claims or broken links.
+- [x] **DOC-01**: Complete Diátaxis documentation overhaul (Getting Started tutorials, How-To runbooks, Configuration/CLI reference, Architecture/How-It-Works explanation) via GSD `docs-update` so any user with zero prior context can install, configure, run, deploy, and troubleshoot every `subrun` feature with zero gaps of assumed knowledge.
+- [x] **DOC-02**: Pass `technical-writing` and `unslop` editorial review across all user-facing Markdown (`README.md`, `docs/*.md`, `deploy/*/*.md`, `extensions/subrun-lm-bridge/README.md`) to remove AI slop, filler, and unexplained jargon.
+- [x] **DOC-03**: Fact-verify 100% of commands, flags, defaults, JSON schemas, env vars, and file paths against live source code (`gsd-doc-verifier`), producing `.planning/phases/12-human-grade-documentation-overhaul/12-VERIFICATION.md` with zero stale claims or broken links.
 
 ## Future / Deferred (v3+)
 
@@ -96,9 +96,9 @@
 | UX-01 | Phase 11 | Complete |
 | UX-02 | Phase 11 | Complete |
 | UX-03 | Phase 11 | Complete |
-| DOC-01 | Phase 12 | Pending |
-| DOC-02 | Phase 12 | Pending |
-| DOC-03 | Phase 12 | Pending |
+| DOC-01 | Phase 12 | Complete |
+| DOC-02 | Phase 12 | Complete |
+| DOC-03 | Phase 12 | Complete |
 
 **Coverage:**
 - v2.0 requirements: 22 total

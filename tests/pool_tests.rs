@@ -1174,3 +1174,14 @@ async fn models_endpoint_reflects_configured_aliases_without_duplicates_or_wildc
     }
     server.abort();
 }
+
+#[test]
+fn config_example_json_loads_and_validates_cleanly() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.json");
+    let cfg = subrun::config::load_config(Some(&path))
+        .expect("config.example.json must parse and validate cleanly")
+        .expect("config.example.json must exist");
+    assert!(cfg.pool.contains(&BackendId::CodexAcp));
+    assert!(cfg.pool.contains(&BackendId::Gemini));
+    assert!(cfg.local_preroute.is_some());
+}
