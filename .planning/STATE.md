@@ -1,17 +1,16 @@
 ---
 gsd_state_version: "1.0"
-milestone: v1.0
-status: completed
-stopped_at: Milestone v1.0 MVP shipped and archived (v1.0.0; 111 Rust + 8 Node tests; Phases 1-3 passed live; Phase 4 bare-metal Qubes deferred)
-last_updated: "2026-12-30T01:02:00.000Z"
+milestone: v2.0
+status: planning
+last_updated: "2026-12-30T02:58:03.139Z"
 last_activity: 2026-12-30
-last_activity_desc: Milestone v1.0 completed and archived
 progress:
-  total_phases: 4
-  completed_phases: 4
-  total_plans: 12
-  completed_plans: 12
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
+milestone_name: Control Plane UI, Next-Gen Protocols & Advanced Interception
 ---
 
 # Project State
@@ -25,10 +24,11 @@ See: .planning/PROJECT.md (updated 2026-12-30)
 
 ## Current Position
 
-Phase: Milestone v1.0 complete (archived to `.planning/milestones/v1.0-*`)
+Phase: Not started (defining requirements)
 Plan: —
-Status: Awaiting next milestone (`v2.0`)
-Last activity: 2026-12-30 — Milestone v1.0 completed, tagged `v1.0.0`, and archived
+Status: Defining requirements
+Last activity: 2026-12-30 — Milestone v2.0 started
+
 
 ## Performance Metrics
 
