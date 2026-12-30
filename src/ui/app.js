@@ -1,5 +1,14 @@
 (() => {
   const KNOWN_BACKENDS = ["claude", "copilot", "agy", "codex-acp", "gemini", "vscode-lm"];
+  const BACKEND_LABELS = {
+    claude: "Claude",
+    copilot: "Copilot",
+    agy: "AGY",
+    "codex-acp": "Codex ACP",
+    gemini: "Gemini",
+    "vscode-lm": "VS Code LM",
+    "local-preroute": "Local Ollama",
+  };
   const VIEW_TITLES = {
     traffic: "Live Traffic & Inspector",
     pool: "Subscription Pool & Quotas",
@@ -25,6 +34,7 @@
 
   let requests = [];
   let selectedRequestId = null;
+  let autoScroll = true;
   let lastState = null;
   let lastConfig = null;
   let cfgMode = "form";
@@ -45,13 +55,38 @@
 
   function formatCompact(n) {
     const val = Number(n || 0);
-    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M`;
-    if (val >= 10_000) return `${(val / 1_000).toFixed(1)}K`;
+    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2).replace(/\.00$/, "")}M`;
+    if (val >= 100_000) return `${Math.round(val / 1_000)}K`;
+    if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
     return val.toLocaleString();
+  }
+
+  function formatTime(unixSecs) {
+    if (!unixSecs) return "—";
+    const d = new Date(unixSecs * 1000);
+    const pad2 = (n) => String(n).padStart(2, "0");
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
   }
 
   function protocolLabel(raw) {
     return PROTOCOL_LABELS[raw] || raw || "unknown";
+  }
+
+  function backendLabel(raw) {
+    if (!raw) return "Unknown";
+    return BACKEND_LABELS[raw] || raw;
+  }
+
+  function statusSummary(r) {
+    if (r.pending) return { text: "Streaming", cls: "text-primary-accent", chipCls: "primary" };
+    const code = Number(r.status_code || 0);
+    if (code === 429) return { text: "429 Rate", cls: "text-amber", chipCls: "warn" };
+    if (code >= 200 && code < 300 && !r.error_summary) {
+      return { text: `${code} OK`, cls: "text-emerald", chipCls: "ok" };
+    }
+    if (code >= 400) return { text: `${code} Err`, cls: "text-crimson", chipCls: "err" };
+    if (r.error_summary) return { text: "Error", cls: "text-crimson", chipCls: "err" };
+    return { text: code ? `${code}` : "Done", cls: "text-emerald", chipCls: "ok" };
   }
 
   function barClass(pct, shed) {
@@ -71,11 +106,10 @@
     $("authBanner").classList.toggle("visible", show);
   }
 
-  // Theme management (Dark default or OS preference, switchable in sidebar)
+  // Theme management (Dark default matching Stitch, toggleable in sidebar)
   function initTheme() {
     const saved = localStorage.getItem("subrun_ui_theme");
-    const prefersLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
-    const initial = saved === "light" || saved === "dark" ? saved : (prefersLight ? "light" : "dark");
+    const initial = saved === "light" || saved === "dark" ? saved : "dark";
     applyTheme(initial, false);
   }
 
@@ -141,35 +175,38 @@
     const members = (pool && pool.members) || [];
     for (const m of members) {
       let dotClass = "ok";
-      let stateText = "ready";
+      let stateNote = "";
+      let stateTitle = `${backendLabel(m.backend)}: ready`;
       if (m.drained) {
         dotClass = "err";
-        stateText = "drained";
+        stateNote = "drained";
+        stateTitle = `${backendLabel(m.backend)}: drained`;
       } else if (m.cooldown_remaining_secs > 0) {
         dotClass = "warn";
-        stateText = `${m.cooldown_remaining_secs}s`;
+        stateNote = `${m.cooldown_remaining_secs}s`;
+        stateTitle = `${backendLabel(m.backend)}: cooldown ${m.cooldown_remaining_secs}s`;
       } else if (m.shed) {
         dotClass = "warn";
-        stateText = "shed";
+        stateTitle = `${backendLabel(m.backend)}: quota-shed`;
       } else if (m.pinned) {
-        dotClass = "accent";
-        stateText = "pinned";
+        dotClass = "primary";
+        stateTitle = `${backendLabel(m.backend)}: pinned`;
       }
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "health-pill";
+      btn.title = stateTitle;
       btn.dataset.jumpView = "pool";
-      btn.innerHTML = `<span class="dot ${dotClass}" aria-hidden="true"></span><span>${esc(m.backend)}</span><span class="muted-xs">${esc(stateText)}</span>`;
+      btn.innerHTML = `<span class="dot ${dotClass}" aria-hidden="true"></span><span>${esc(backendLabel(m.backend))}</span>${stateNote ? `<span class="health-pill-state">${esc(stateNote)}</span>` : ""}`;
       strip.appendChild(btn);
     }
-    if (localPreRoute) {
+    if (localPreRoute && localPreRoute.enabled) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "health-pill";
+      btn.title = `Local Pre-Route (${localPreRoute.model})`;
       btn.dataset.jumpView = "hybrid";
-      const dotClass = localPreRoute.enabled ? "ok" : "";
-      const stateText = localPreRoute.enabled ? localPreRoute.model : "off";
-      btn.innerHTML = `<span class="dot ${dotClass}" aria-hidden="true"></span><span>local-preroute</span><span class="muted-xs">${esc(stateText)}</span>`;
+      btn.innerHTML = `<span class="dot ok" aria-hidden="true"></span><span>Local Ollama</span>`;
       strip.appendChild(btn);
     }
   }
@@ -177,21 +214,20 @@
   function renderPool(pool) {
     $("kpiSticky").textContent = String(pool.sticky_sessions || 0);
     $("poolModePill").textContent = pool.is_pool ? `${(pool.members || []).length} backends · pool` : "single backend";
-    $("navPoolCount").textContent = String((pool.members || []).length);
     const list = $("poolList");
     list.innerHTML = "";
     for (const m of pool.members || []) {
       const ping = pingResults[m.backend];
       const tags = [];
-      if (m.primary) tags.push(`<span class="tag accent">primary</span>`);
-      if (m.pinned) tags.push(`<span class="tag ok">pinned</span>`);
-      if (m.drained) tags.push(`<span class="tag err">drained</span>`);
-      if (m.shed) tags.push(`<span class="tag warn">quota-shed</span>`);
+      if (m.primary) tags.push(`<span class="insp-chip primary">primary</span>`);
+      if (m.pinned) tags.push(`<span class="insp-chip ok">pinned</span>`);
+      if (m.drained) tags.push(`<span class="insp-chip err">drained</span>`);
+      if (m.shed) tags.push(`<span class="insp-chip warn">quota-shed</span>`);
       if (m.cooldown_remaining_secs > 0) {
-        tags.push(`<span class="tag warn">cooldown ${m.cooldown_remaining_secs}s</span>`);
+        tags.push(`<span class="insp-chip warn">cooldown ${m.cooldown_remaining_secs}s</span>`);
       }
       if (ping) {
-        tags.push(`<span class="tag ${ping.ok ? "ok" : "err"}">${ping.ok ? "ok" : "fail"} ${ping.latency_ms}ms</span>`);
+        tags.push(`<span class="insp-chip ${ping.ok ? "ok" : "err"}">${ping.ok ? "ok" : "fail"} ${ping.latency_ms}ms</span>`);
       }
       const w5 = m.window_5h;
       const w7 = m.window_7d;
@@ -199,14 +235,14 @@
       div.className = "member";
       div.innerHTML = `
         <div class="member-top">
-          <div class="member-name">${esc(m.backend)} ${tags.join(" ")}</div>
+          <div class="member-name">${esc(backendLabel(m.backend))} <span class="text-secondary mono">(${esc(m.backend)})</span> ${tags.join(" ")}</div>
           <div class="actions">
             ${pool.is_pool ? `
-              <button class="compact" type="button" data-act="pin" data-b="${esc(m.backend)}">${m.pinned ? "Unpin" : "Pin"}</button>
-              <button class="compact ${m.drained ? "" : "danger"}" type="button" data-act="drain" data-b="${esc(m.backend)}" data-v="${!m.drained}">${m.drained ? "Undrain" : "Drain"}</button>
-              ${m.cooldown_remaining_secs > 0 ? `<button class="compact" type="button" data-act="clear" data-b="${esc(m.backend)}">Clear Cooldown</button>` : ""}
+              <button class="btn-secondary btn-compact" type="button" data-act="pin" data-b="${esc(m.backend)}">${m.pinned ? "Unpin" : "Pin"}</button>
+              <button class="${m.drained ? "btn-secondary" : "btn-danger"} btn-compact" type="button" data-act="drain" data-b="${esc(m.backend)}" data-v="${!m.drained}">${m.drained ? "Undrain" : "Drain"}</button>
+              ${m.cooldown_remaining_secs > 0 ? `<button class="btn-secondary btn-compact" type="button" data-act="clear" data-b="${esc(m.backend)}">Clear Cooldown</button>` : ""}
             ` : ""}
-            <button class="compact" type="button" data-act="ping" data-b="${esc(m.backend)}">Ping</button>
+            <button class="btn-secondary btn-compact" type="button" data-act="ping" data-b="${esc(m.backend)}">Ping</button>
           </div>
         </div>
         <div class="bars">
@@ -221,7 +257,7 @@
             <span>${formatCompact(w7.tokens_used)}/${w7.tokens_limit ? formatCompact(w7.tokens_limit) : "∞"} tok</span>
           </div>
         </div>
-        ${ping ? `<div class="muted mono">${esc(ping.detail)}</div>` : ""}
+        ${ping ? `<div class="text-secondary mono">${esc(ping.detail)}</div>` : ""}
       `;
       list.appendChild(div);
     }
@@ -233,10 +269,9 @@
     const grid = $("hybridOverview");
     grid.innerHTML = "";
     if (!cfg) {
-      badge.className = "tag";
+      badge.className = "chip-mono";
       badge.textContent = "not configured";
-      navBadge.className = "nav-badge mono";
-      navBadge.textContent = "off";
+      navBadge.hidden = true;
       grid.innerHTML = `
         <div class="empty-state">
           <strong>Hybrid local pre-routing is not configured</strong>
@@ -245,10 +280,9 @@
       `;
       return;
     }
-    badge.className = cfg.enabled ? "tag ok" : "tag warn";
+    badge.className = `insp-chip ${cfg.enabled ? "ok" : "warn"}`;
     badge.textContent = cfg.enabled ? "enabled" : "disabled";
-    navBadge.className = `nav-badge mono ${cfg.enabled ? "ok" : ""}`;
-    navBadge.textContent = cfg.enabled ? "on" : "off";
+    navBadge.hidden = true;
 
     const cells = [
       ["Loopback Endpoint", cfg.url],
@@ -262,26 +296,28 @@
     ];
     for (const [label, val] of cells) {
       const box = document.createElement("div");
-      box.className = "insp-block";
-      box.innerHTML = `<div class="insp-label">${esc(label)}</div><div class="insp-value mono">${esc(val)}</div>`;
+      box.className = "insp-cell";
+      box.innerHTML = `<span class="insp-label">${esc(label)}</span><span class="insp-val-mono mono">${esc(val)}</span>`;
       grid.appendChild(box);
     }
   }
 
   function renderTls(diag) {
     const total = diag.total_failures || 0;
-    $("kpiTls").textContent = String(total);
+    const kpiTls = $("kpiTls");
+    kpiTls.textContent = String(total);
+    kpiTls.className = `counter-val mono${total > 0 ? " text-amber" : ""}`;
     $("tlsSummary").textContent = `${total} total failure(s)`;
     const navBadge = $("navTlsCount");
     navBadge.textContent = String(total);
-    navBadge.className = `nav-badge mono ${total > 0 ? "warn" : ""}`;
+    navBadge.hidden = total === 0;
 
     const catStrip = $("tlsCategories");
     catStrip.innerHTML = "";
     const cats = diag.by_category || {};
     for (const [cat, count] of Object.entries(cats)) {
       const el = document.createElement("span");
-      el.className = "tag warn";
+      el.className = "insp-chip warn";
       el.textContent = `${cat}: ${count}`;
       catStrip.appendChild(el);
     }
@@ -299,15 +335,15 @@
       return;
     }
     for (const ev of items) {
-      const ts = ev.timestamp_unix_secs ? new Date(ev.timestamp_unix_secs * 1000).toLocaleTimeString() : "";
+      const ts = ev.timestamp_unix_secs ? formatTime(ev.timestamp_unix_secs) : "";
       const el = document.createElement("div");
       el.className = "tls-item";
       el.innerHTML = `
         <div class="row-between">
-          <strong class="mono">${esc(ev.host)} · ${esc(ev.category)} ${ts ? `<span class="muted">(${esc(ts)})</span>` : ""}</strong>
-          <button class="compact" type="button" data-copy="${esc(ev.remediation)}">Copy Fix</button>
+          <strong class="mono">${esc(ev.host)} · ${esc(ev.category)} ${ts ? `<span class="text-secondary">(${esc(ts)})</span>` : ""}</strong>
+          <button class="btn-secondary btn-compact" type="button" data-copy="${esc(ev.remediation)}">Copy Fix</button>
         </div>
-        <div class="muted mono">${esc(ev.alert_detail)}</div>
+        <div class="text-secondary mono">${esc(ev.alert_detail)}</div>
         <div>${esc(ev.remediation)}</div>
       `;
       list.appendChild(el);
@@ -322,7 +358,7 @@
       if (proto && r.protocol !== proto) return false;
       if (errorsOnly && !(r.error_summary || (r.status_code && r.status_code >= 400))) return false;
       if (!filter) return true;
-      const hay = `${r.id || ""} ${r.protocol} ${protocolLabel(r.protocol)} ${r.model} ${r.backend} ${(r.tool_names || []).join(" ")} ${r.error_summary || ""}`.toLowerCase();
+      const hay = `${r.id || ""} ${r.protocol} ${protocolLabel(r.protocol)} ${r.model} ${r.backend} ${backendLabel(r.backend)} ${(r.tool_names || []).join(" ")} ${r.error_summary || ""}`.toLowerCase();
       return hay.includes(filter);
     });
   }
@@ -342,14 +378,10 @@
     }
 
     copyBtn.disabled = false;
-    const ok = selected.status_code && selected.status_code < 400 && !selected.error_summary;
-    const statusTag = selected.pending
-      ? `<span class="tag accent">streaming</span>`
-      : `<span class="tag ${ok ? "ok" : "err"}">${esc(selected.status_code || "done")}</span>`;
-
+    const st = statusSummary(selected);
     const isLocal = String(selected.backend || "").toLowerCase().includes("local") ||
       String(selected.backend || "").toLowerCase().includes("ollama");
-    const routingLabel = isLocal ? `Local Pre-Route (${selected.backend})` : `Subscription (${selected.backend})`;
+    const routingLabel = isLocal ? "Local Pre-Route" : "Subscription";
 
     const inTok = Number(selected.input_tokens || 0);
     const outTok = Number(selected.output_tokens || 0);
@@ -358,58 +390,58 @@
 
     const tools = selected.tool_names || [];
     const toolsHtml = tools.length
-      ? tools.map((t) => `<span class="tag accent">${esc(t)}</span>`).join("")
-      : `<span class="muted">None</span>`;
+      ? tools.map((t) => `<span class="insp-chip primary">${esc(t)}</span>`).join("")
+      : `<span class="text-secondary">No tool calls</span>`;
 
     const errBlock = selected.error_summary
-      ? `<div class="insp-block"><div class="insp-label">Sanitized Error</div><div class="insp-value mono">${esc(selected.error_summary)}</div></div>`
+      ? `<div class="insp-card"><span class="insp-label">Sanitized Error</span><span class="insp-val-mono mono text-crimson">${esc(selected.error_summary)}</span></div>`
       : "";
 
     container.innerHTML = `
-      <div class="insp-block">
-        <div class="row-between">
-          <div>
-            <div class="insp-label">Request ID</div>
-            <div class="insp-value mono">${esc(selected.id || "—")}</div>
-          </div>
-          ${statusTag}
+      <div class="insp-card insp-id-card">
+        <div class="insp-col">
+          <span class="insp-label">Request ID</span>
+          <span class="insp-val-mono mono">${esc(selected.id || "—")}</span>
         </div>
+        <span class="insp-chip ${st.chipCls}">${esc(st.text)}</span>
       </div>
 
       <div class="insp-grid-2">
-        <div class="insp-block">
-          <div class="insp-label">Protocol</div>
-          <div class="insp-value">${esc(protocolLabel(selected.protocol))}</div>
+        <div class="insp-cell">
+          <span class="insp-label">Protocol</span>
+          <span class="insp-val-head">${esc(protocolLabel(selected.protocol))}</span>
         </div>
-        <div class="insp-block">
-          <div class="insp-label">Routing Decision</div>
-          <div class="insp-value mono">${esc(routingLabel)}</div>
+        <div class="insp-cell">
+          <span class="insp-label">Routing Decision</span>
+          <span class="insp-val-head accent">${esc(routingLabel)}</span>
         </div>
-        <div class="insp-block">
-          <div class="insp-label">Transport Mode</div>
-          <div class="insp-value mono">${selected.stream ? "SSE Stream" : "JSON"}</div>
+        <div class="insp-cell">
+          <span class="insp-label">Streaming</span>
+          <span class="insp-val-mono mono">${selected.stream ? "SSE" : "Non-SSE"}</span>
         </div>
-        <div class="insp-block">
-          <div class="insp-label">Latency</div>
-          <div class="insp-value mono">${selected.pending ? "in flight" : `${selected.latency_ms} ms`}</div>
+        <div class="insp-cell">
+          <span class="insp-label">Latency</span>
+          <span class="insp-val-mono mono">${selected.pending ? "in flight" : `${Number(selected.latency_ms || 0).toLocaleString()} ms`}</span>
         </div>
       </div>
 
-      <div class="insp-block">
+      <div class="insp-card">
         <div class="row-between">
           <span class="insp-label">Token Split</span>
-          <span class="mono muted-xs">${formatCompact(inTok)} in / ${formatCompact(outTok)} out</span>
+          <span class="mono">${formatCompact(inTok)} in / ${formatCompact(outTok)} out</span>
         </div>
-        <progress class="meter" value="${inPct}" max="100" aria-label="Input versus output token ratio"></progress>
+        <progress class="token-split-bar${totalTok === 0 ? " empty" : ""}" value="${inPct}" max="100" aria-label="Token input vs output ratio"></progress>
       </div>
 
-      <div class="insp-block">
+      <div class="insp-card">
         <div class="row-between">
           <span class="insp-label">Stop Reason</span>
-          <span class="tag">${esc(selected.stop_reason || (selected.pending ? "streaming" : "none"))}</span>
+          <span class="insp-chip">${esc(selected.stop_reason || (selected.pending ? "streaming" : "none"))}</span>
         </div>
-        <div class="insp-label">Tool Calls (${tools.length})</div>
-        <div class="tool-chips">${toolsHtml}</div>
+        <div class="insp-divider-block">
+          <span class="insp-label">Tool Calls</span>
+          <div class="tool-chips">${toolsHtml}</div>
+        </div>
       </div>
       ${errBlock}
     `;
@@ -421,7 +453,6 @@
     const emptyBox = $("reqEmptyState");
     const rows = filteredRequests();
     $("streamCountBadge").textContent = String(rows.length);
-    $("navTrafficCount").textContent = String(requests.length);
     body.innerHTML = "";
 
     if (rows.length === 0) {
@@ -448,11 +479,7 @@
     for (const r of rows) {
       const isSelected = r.id === selectedRequestId;
       if (isSelected) selectedObj = r;
-      const ts = new Date((r.timestamp_unix_secs || 0) * 1000).toLocaleTimeString();
-      const ok = r.status_code && r.status_code < 400 && !r.error_summary;
-      const statusCell = r.pending
-        ? `<span class="tag accent">streaming</span>`
-        : `<span class="tag ${ok ? "ok" : "err"}">${esc(r.status_code)}</span>`;
+      const st = statusSummary(r);
 
       const tr = document.createElement("tr");
       tr.className = `req-row${isSelected ? " selected" : ""}`;
@@ -460,13 +487,13 @@
       tr.dataset.reqId = r.id || "";
       tr.setAttribute("aria-selected", isSelected ? "true" : "false");
       tr.innerHTML = `
-        <td>${esc(ts)}</td>
-        <td><span class="tag">${esc(protocolLabel(r.protocol))}</span></td>
-        <td class="td-model" title="${esc(r.model)}">${esc(r.model)}</td>
-        <td>${esc(r.backend)}</td>
-        <td>${statusCell}</td>
-        <td>${r.pending ? "…" : `${r.latency_ms} ms`}</td>
-        <td>${formatCompact(r.input_tokens)} / ${formatCompact(r.output_tokens)}</td>
+        <td class="td-time mono">${esc(formatTime(r.timestamp_unix_secs))}</td>
+        <td><span class="proto-chip">${esc(protocolLabel(r.protocol))}</span></td>
+        <td class="td-model mono" title="${esc(r.model)}">${esc(r.model)}</td>
+        <td class="td-backend">${esc(backendLabel(r.backend))}</td>
+        <td><span class="mono ${st.cls}">${esc(st.text)}</span></td>
+        <td class="td-latency mono">${r.pending ? "…" : `${Number(r.latency_ms || 0).toLocaleString()} ms`}</td>
+        <td class="td-tokens mono">${formatCompact(r.input_tokens)} / ${formatCompact(r.output_tokens)}</td>
       `;
       body.appendChild(tr);
     }
@@ -480,12 +507,11 @@
       lastState = st;
       $("versionPill").textContent = `v${st.version}`;
       const ports = [`HTTP :${st.listeners.http_port}`, `MITM :${st.listeners.mitm_port}`];
-      if (st.listeners.transparent_addr) ports.push(`SNI ${st.listeners.transparent_addr}`);
+      if (st.listeners.transparent_addr) ports.push(`Transparent ${st.listeners.transparent_addr}`);
       if (st.listeners.unix_bind) ports.push("Unix");
       $("portsPill").textContent = ports.join(" · ");
 
-      $("kpiReqs").textContent = formatCompact(st.telemetry.total_requests || 0);
-      $("kpiErrSub").textContent = `${st.telemetry.total_errors || 0} errors`;
+      $("kpiReqs").textContent = Number(st.telemetry.total_requests || 0).toLocaleString();
       $("kpiActive").textContent = String(st.telemetry.active_requests || 0);
       $("kpiTokens").textContent = `${formatCompact(st.telemetry.total_input_tokens)} / ${formatCompact(st.telemetry.total_output_tokens)}`;
 
@@ -540,7 +566,7 @@
     const entries = Object.entries(aliasesObj || {});
     if (entries.length === 0) {
       const empty = document.createElement("div");
-      empty.className = "muted";
+      empty.className = "text-secondary";
       empty.textContent = "No model aliases configured. Click Add Alias to map a model name.";
       list.appendChild(empty);
       return;
@@ -552,7 +578,7 @@
 
   function appendAliasRow(aliasName, backend, model) {
     const list = $("cfgAliasesList");
-    if (list.firstElementChild && list.firstElementChild.classList.contains("muted")) {
+    if (list.firstElementChild && list.firstElementChild.classList.contains("text-secondary")) {
       list.innerHTML = "";
     }
     const row = document.createElement("div");
@@ -564,7 +590,7 @@
       <input type="text" class="alias-key" value="${esc(aliasName)}" placeholder="alias (e.g. fast)" aria-label="Alias name" />
       <select class="alias-backend" aria-label="Target backend">${options}</select>
       <input type="text" class="alias-model" value="${esc(model)}" placeholder="target model (optional)" aria-label="Target model" />
-      <button type="button" class="compact danger alias-remove">Remove</button>
+      <button type="button" class="btn-danger btn-compact alias-remove">Remove</button>
     `;
     list.appendChild(row);
   }
@@ -709,24 +735,52 @@
   }
 
   // Authenticated SSE streaming via fetch() + ReadableStream (Bearer header only)
+  function setSseState(state) {
+    const dot = $("sseDot");
+    const icon = $("sseIcon");
+    const text = $("sseText");
+    if (state === "live") {
+      dot.className = "dot ok";
+      icon.setAttribute("class", "icon-18 text-emerald");
+      text.textContent = "SSE Live";
+    } else if (state === "unauthorized") {
+      dot.className = "dot warn";
+      icon.setAttribute("class", "icon-18 text-amber");
+      text.textContent = "Unauthorized";
+    } else {
+      dot.className = "dot warn";
+      icon.setAttribute("class", "icon-18 text-amber");
+      text.textContent = "Reconnecting";
+    }
+  }
+
   function handleSseMessage(rawData) {
     try {
       const msg = JSON.parse(rawData);
       if (msg.type === "request_started") {
         requests.push(Object.assign({ pending: true }, msg));
         if (requests.length > 200) requests.shift();
+        if (autoScroll && msg.id) {
+          selectedRequestId = msg.id;
+        }
         if (lastState && lastState.telemetry) {
           lastState.telemetry.total_requests = (lastState.telemetry.total_requests || 0) + 1;
           lastState.telemetry.active_requests = (lastState.telemetry.active_requests || 0) + 1;
-          $("kpiReqs").textContent = formatCompact(lastState.telemetry.total_requests);
+          $("kpiReqs").textContent = Number(lastState.telemetry.total_requests).toLocaleString();
           $("kpiActive").textContent = String(lastState.telemetry.active_requests);
         }
         renderRequests();
+        if (autoScroll) {
+          $("reqTableWrap").scrollTop = 0;
+        }
       } else if (msg.type === "request_completed") {
         const idx = requests.findIndex((r) => r.id === msg.id);
         if (idx >= 0) requests[idx] = msg;
         else requests.push(msg);
         if (requests.length > 200) requests.shift();
+        if (autoScroll && msg.id) {
+          selectedRequestId = msg.id;
+        }
         loadState();
       } else if (msg.type === "pool_updated") {
         renderPool(msg);
@@ -765,16 +819,14 @@
 
       if (resp.status === 401) {
         showAuthBanner(true);
-        $("sseDot").className = "dot warn";
-        $("sseText").textContent = "unauthorized";
+        setSseState("unauthorized");
         return;
       }
       if (!resp.ok || !resp.body) {
         throw new Error(`HTTP ${resp.status}`);
       }
 
-      $("sseDot").className = "dot ok pulse";
-      $("sseText").textContent = "live";
+      setSseState("live");
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -805,8 +857,7 @@
     }
 
     if (!controller.signal.aborted) {
-      $("sseDot").className = "dot warn";
-      $("sseText").textContent = "reconnecting";
+      setSseState("reconnecting");
       eventReconnectTimer = setTimeout(() => {
         connectEvents();
       }, 2000);
@@ -816,6 +867,9 @@
   async function pingAllBackends() {
     const members = (lastState && lastState.pool && lastState.pool.members) || [];
     if (members.length === 0) return;
+    const pingBtn = $("pingAllBtn");
+    const prevLabel = pingBtn.textContent;
+    pingBtn.textContent = "Pinging...";
     setStatus("poolMsg", `Pinging ${members.length} backend(s)...`, false);
     await Promise.all(
       members.map(async (m) => {
@@ -834,6 +888,10 @@
     await loadState();
     const okCount = members.filter((m) => pingResults[m.backend] && pingResults[m.backend].ok).length;
     setStatus("poolMsg", `Ping complete: ${okCount}/${members.length} reachable.`, okCount === 0);
+    pingBtn.textContent = okCount === members.length ? "All Healthy" : `${okCount}/${members.length} OK`;
+    setTimeout(() => {
+      pingBtn.textContent = prevLabel;
+    }, 1800);
   }
 
   // Event Listeners
@@ -873,6 +931,12 @@
   $("healthStrip").addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-jump-view]");
     if (btn) setActiveView(btn.dataset.jumpView);
+  });
+
+  $("autoScrollBtn").addEventListener("click", () => {
+    autoScroll = !autoScroll;
+    $("autoScrollBtn").textContent = `Auto-scroll: ${autoScroll ? "ON" : "OFF"}`;
+    $("autoScrollBtn").setAttribute("aria-pressed", autoScroll ? "true" : "false");
   });
 
   $("reqBody").addEventListener("click", (ev) => {
