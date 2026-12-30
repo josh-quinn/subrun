@@ -38,7 +38,23 @@ pub fn is_eligible_for_local_preroute(req: &CanonicalRequest, cfg: &LocalPreRout
         .as_deref()
         .map(str::len)
         .unwrap_or(0)
-        .saturating_add(req.messages.iter().map(|m| m.content.len()).sum::<usize>());
+        .saturating_add(
+            req.messages
+                .iter()
+                .map(|m| {
+                    let tool_call_chars: usize = m
+                        .tool_calls
+                        .iter()
+                        .map(|tc| tc.name.len() + tc.arguments.to_string().len())
+                        .sum();
+                    let tool_result_chars = m.tool_result.as_ref().map_or(0, |tr| tr.content.len());
+                    m.content
+                        .len()
+                        .saturating_add(tool_call_chars)
+                        .saturating_add(tool_result_chars)
+                })
+                .sum::<usize>(),
+        );
     total_chars <= cfg.max_prompt_chars
 }
 
@@ -52,12 +68,17 @@ pub struct HybridPreRouteBackend<B> {
 
 impl<B> HybridPreRouteBackend<B> {
     pub fn new(config: LocalPreRouteConfig, fallback: B) -> Result<Self, BackendError> {
-        let local = VscodeLmBackend::new(config.url.clone())?;
+        let local =
+            VscodeLmBackend::new(config.url.clone())?.with_bearer_token(config.token.clone());
         Ok(Self {
             config,
             local,
             fallback,
         })
+    }
+
+    pub fn config(&self) -> &LocalPreRouteConfig {
+        &self.config
     }
 
     pub fn inner(&self) -> &B {
@@ -78,13 +99,17 @@ impl<B: Backend + 'static> Backend for HybridPreRouteBackend<B> {
         &self,
         req: CanonicalRequest,
     ) -> Result<mpsc::Receiver<Result<CanonicalEvent, BackendError>>, BackendError> {
-        if !is_eligible_for_local_preroute(&req, &self.config) {
+        let alias_targeted = self.fallback.model_aliases().is_some_and(|aliases| {
+            crate::config::resolve_model_alias(aliases, &req.model).is_some()
+        });
+        if alias_targeted || !is_eligible_for_local_preroute(&req, &self.config) {
             return self.fallback.complete(req).await;
         }
 
         let mut local_req = req.clone();
         local_req.model = self.config.model.clone();
         let timeout = Duration::from_secs(self.config.timeout_secs.max(1));
+        let local_label = format!("local:{}", self.config.model);
 
         match tokio::time::timeout(timeout, self.local.complete(local_req)).await {
             Ok(Ok(mut local_rx)) => match tokio::time::timeout(timeout, local_rx.recv()).await {
@@ -95,13 +120,39 @@ impl<B: Backend + 'static> Backend for HybridPreRouteBackend<B> {
                     );
                     let (tx, out_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
                     tokio::spawn(async move {
+                        let mut sent_selected = false;
+                        if matches!(first_event, CanonicalEvent::Done { .. }) {
+                            if tx
+                                .send(Ok(CanonicalEvent::BackendSelected(local_label.clone())))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            sent_selected = true;
+                        }
                         if tx.send(Ok(first_event)).await.is_err() {
                             return;
                         }
                         while let Some(item) = local_rx.recv().await {
-                            if tx.send(item).await.is_err() {
-                                break;
+                            if matches!(item, Ok(CanonicalEvent::Done { .. })) && !sent_selected {
+                                if tx
+                                    .send(Ok(CanonicalEvent::BackendSelected(local_label.clone())))
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                                sent_selected = true;
                             }
+                            if tx.send(item).await.is_err() {
+                                return;
+                            }
+                        }
+                        if !sent_selected {
+                            let _ = tx
+                                .send(Ok(CanonicalEvent::BackendSelected(local_label)))
+                                .await;
                         }
                     });
                     Ok(out_rx)

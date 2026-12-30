@@ -172,9 +172,43 @@ function buildResponseFormatInstruction(responseFormat) {
   return null;
 }
 
+function extractImageAttachments(content) {
+  if (!Array.isArray(content)) {
+    return [];
+  }
+  const images = [];
+  for (const part of content) {
+    if (!part || part.type !== "image_url") {
+      continue;
+    }
+    const rawUrl =
+      typeof part.image_url === "string"
+        ? part.image_url
+        : part.image_url && typeof part.image_url.url === "string"
+          ? part.image_url.url
+          : null;
+    if (!rawUrl) {
+      continue;
+    }
+    const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=_-]+)$/i.exec(
+      rawUrl.trim()
+    );
+    if (!match) {
+      continue;
+    }
+    let mime = match[1].toLowerCase();
+    if (mime === "image/jpg") {
+      mime = "image/jpeg";
+    }
+    images.push({ mime, data: Buffer.from(match[2], "base64") });
+  }
+  return images;
+}
+
 function convertMessages(messages, constructors, responseFormat) {
   const MessageCtor = constructors && constructors.LanguageModelChatMessage;
   const TextPartCtor = constructors && constructors.LanguageModelTextPart;
+  const DataPartCtor = constructors && constructors.LanguageModelDataPart;
   const ToolCallPartCtor = constructors && constructors.LanguageModelToolCallPart;
   const ToolResultPartCtor = constructors && constructors.LanguageModelToolResultPart;
   const useVscodeCtors = Boolean(MessageCtor && MessageCtor.User && MessageCtor.Assistant);
@@ -187,9 +221,13 @@ function convertMessages(messages, constructors, responseFormat) {
   return inputMessages.map((msg) => {
     const role = msg && typeof msg.role === "string" ? msg.role : "user";
     const text = extractTextContent(msg ? msg.content : "");
+    const images = extractImageAttachments(msg ? msg.content : null);
 
     if (!useVscodeCtors) {
       const normalized = { role, content: text };
+      if (images.length > 0) {
+        normalized.images = images.map((img) => ({ mime: img.mime, bytes: img.data.length }));
+      }
       if (role === "assistant" && Array.isArray(msg.tool_calls)) {
         normalized.tool_calls = msg.tool_calls;
       }
@@ -225,6 +263,16 @@ function convertMessages(messages, constructors, responseFormat) {
         return MessageCtor.User([new ToolResultPartCtor(callId, resultContent)]);
       }
       return MessageCtor.User(`[Tool result ${callId}]\n${text}`);
+    }
+    if (images.length > 0 && DataPartCtor && typeof DataPartCtor.image === "function") {
+      const parts = [];
+      if (text.length > 0) {
+        parts.push(TextPartCtor ? new TextPartCtor(text) : text);
+      }
+      for (const img of images) {
+        parts.push(DataPartCtor.image(img.data, img.mime));
+      }
+      return MessageCtor.User(parts);
     }
     return MessageCtor.User(text);
   });
@@ -704,9 +752,21 @@ function createBridgeServer(config = {}) {
             },
           });
         }
-      } catch {
+      } catch (err) {
         if (!headersSent && !res.writableEnded) {
-          sendError(res, 502, "Language model request failed", "upstream_error");
+          const errMsg = err && typeof err.message === "string" ? err.message : "";
+          const errCode = err && typeof err.code === "string" ? err.code : "";
+          const combined = `${errCode} ${errMsg}`.toLowerCase();
+          if (
+            combined.includes("429") ||
+            combined.includes("rate limit") ||
+            combined.includes("too many requests") ||
+            combined.includes("quota")
+          ) {
+            sendError(res, 429, "Language model rate limit exceeded", "rate_limit_error");
+          } else {
+            sendError(res, 502, "Language model request failed", "upstream_error");
+          }
         } else if (!res.writableEnded) {
           res.end();
         }

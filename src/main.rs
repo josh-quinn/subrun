@@ -368,7 +368,7 @@ async fn main() -> ExitCode {
                     (ipv4_targets, ipv6_targets)
                 };
                 let cfg = PfAnchorConfig {
-                    anchor_name: anchor,
+                    anchor_name: anchor.clone(),
                     transparent_port: port,
                     exclude_uid,
                     ipv4_targets: v4,
@@ -379,8 +379,12 @@ async fn main() -> ExitCode {
                     .map(|rules| {
                         print!("{rules}");
                         if !dry_run {
+                            let mode_flag = match ipv6_mode {
+                                PfIpv6Mode::Drop => "drop",
+                                PfIpv6Mode::Ignore => "ignore",
+                            };
                             eprintln!(
-                                "# Review the rules above and apply with: sudo ./deploy/macos/subrun-pf-redirect.sh --port {port} --exclude-uid {exclude_uid}"
+                                "# Review the rules above and apply with: sudo ./deploy/macos/subrun-pf-redirect.sh --anchor {anchor} --port {port} --exclude-uid {exclude_uid} --ipv6-mode {mode_flag}"
                             );
                         }
                         0

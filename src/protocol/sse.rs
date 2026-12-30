@@ -34,6 +34,7 @@ pub trait SseEncoder: Send + 'static {
 /// Aggregated result drained from a backend event stream for non-streaming responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CollectedResponse {
+    pub selected_backend: Option<String>,
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
     pub reasoning_signatures: Vec<ReasoningSignature>,
@@ -51,6 +52,7 @@ struct PartialToolCall {
 pub async fn collect_non_streaming(
     mut rx: mpsc::Receiver<Result<CanonicalEvent, BackendError>>,
 ) -> Result<CollectedResponse, BackendError> {
+    let mut selected_backend = None;
     let mut text = String::new();
     let mut partials: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
     let mut reasoning_signatures = Vec::new();
@@ -59,6 +61,7 @@ pub async fn collect_non_streaming(
 
     while let Some(item) = rx.recv().await {
         match item? {
+            CanonicalEvent::BackendSelected(backend) => selected_backend = Some(backend),
             CanonicalEvent::TextDelta(delta) => text.push_str(&delta),
             CanonicalEvent::ReasoningSignature(sig) => reasoning_signatures.push(sig),
             CanonicalEvent::ToolCallStart { index, id, name } => {
@@ -118,6 +121,7 @@ pub async fn collect_non_streaming(
     }
 
     Ok(CollectedResponse {
+        selected_backend,
         text,
         tool_calls,
         reasoning_signatures,

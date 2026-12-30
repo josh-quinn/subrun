@@ -34,7 +34,7 @@ pub fn build_request_body(req: &CanonicalRequest, tool_bridge: ToolBridgeMode) -
     }
     for msg in &req.messages {
         match msg.role {
-            CanonicalRole::Assistant if !msg.tool_calls.is_empty() => {
+            CanonicalRole::Assistant if !msg.tool_calls.is_empty() && !use_xml_bridge => {
                 let tool_calls: Vec<Value> = msg
                     .tool_calls
                     .iter()
@@ -62,7 +62,26 @@ pub fn build_request_body(req: &CanonicalRequest, tool_bridge: ToolBridgeMode) -
                     "tool_calls": tool_calls,
                 }));
             }
-            CanonicalRole::Tool => {
+            CanonicalRole::Assistant if !msg.tool_calls.is_empty() && use_xml_bridge => {
+                let mut parts = Vec::new();
+                if !msg.content.is_empty() {
+                    parts.push(msg.content.clone());
+                }
+                for tc in &msg.tool_calls {
+                    let args =
+                        serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".to_owned());
+                    parts.push(format!(
+                        "<tool_call>{{\"name\":{},\"arguments\":{}}}</tool_call>",
+                        serde_json::to_string(&tc.name).unwrap_or_else(|_| "\"\"".to_owned()),
+                        args
+                    ));
+                }
+                messages.push(json!({
+                    "role": "assistant",
+                    "content": parts.join("\n"),
+                }));
+            }
+            CanonicalRole::Tool if !use_xml_bridge => {
                 if let Some(tr) = &msg.tool_result {
                     messages.push(json!({
                         "role": "tool",
@@ -72,6 +91,18 @@ pub fn build_request_body(req: &CanonicalRequest, tool_bridge: ToolBridgeMode) -
                 } else {
                     messages.push(json!({ "role": "tool", "content": msg.content }));
                 }
+            }
+            CanonicalRole::Tool => {
+                let text = if let Some(tr) = &msg.tool_result {
+                    let err_flag = if tr.is_error { " error=true" } else { "" };
+                    format!(
+                        "[Tool result id={}{err_flag}] {}",
+                        tr.tool_call_id, tr.content
+                    )
+                } else {
+                    format!("[Tool result] {}", msg.content)
+                };
+                messages.push(json!({ "role": "user", "content": text }));
             }
             role => {
                 let role_str = match role {
@@ -270,7 +301,7 @@ impl Backend for VscodeLmBackend {
 
         let mut byte_stream = resp.bytes_stream();
         tokio::spawn(async move {
-            let mut buffer = String::new();
+            let mut raw_buf: Vec<u8> = Vec::new();
             let mut saw_done = false;
             let mut parser = OpenAiSseParser::default();
             let mut xml_parser = use_xml_bridge.then(XmlToolCallParser::new);
@@ -287,11 +318,15 @@ impl Backend for VscodeLmBackend {
                         return;
                     }
                 };
-                buffer.push_str(&String::from_utf8_lossy(&chunk));
+                raw_buf.extend_from_slice(&chunk);
 
-                while let Some(newline_idx) = buffer.find('\n') {
-                    let line = buffer[..newline_idx].trim_end_matches('\r').to_owned();
-                    buffer.drain(..=newline_idx);
+                while let Some(newline_idx) = raw_buf.iter().position(|&b| b == b'\n') {
+                    let mut line_bytes = raw_buf.drain(..=newline_idx).collect::<Vec<u8>>();
+                    line_bytes.pop(); // drop '\n'
+                    if line_bytes.last() == Some(&b'\r') {
+                        line_bytes.pop();
+                    }
+                    let line = String::from_utf8_lossy(&line_bytes);
 
                     match parser.parse_line(&line) {
                         Ok(events) => {
@@ -315,21 +350,38 @@ impl Backend for VscodeLmBackend {
                 }
             }
 
+            if !raw_buf.is_empty() && !saw_done {
+                if raw_buf.last() == Some(&b'\r') {
+                    raw_buf.pop();
+                }
+                let line = String::from_utf8_lossy(&raw_buf);
+                match parser.parse_line(&line) {
+                    Ok(events) => {
+                        for event in events {
+                            if saw_done {
+                                continue;
+                            }
+                            if matches!(event, CanonicalEvent::Done { .. }) {
+                                saw_done = true;
+                            }
+                            if !forward_with_xml(&tx, event, xml_parser.as_mut()).await {
+                                return;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err)).await;
+                        return;
+                    }
+                }
+            }
+
             if !saw_done {
-                let _ = forward_with_xml(
-                    &tx,
-                    CanonicalEvent::Usage(parser.usage()),
-                    xml_parser.as_mut(),
-                )
-                .await;
-                let _ = forward_with_xml(
-                    &tx,
-                    CanonicalEvent::Done {
-                        stop_reason: StopReason::EndTurn,
-                    },
-                    xml_parser.as_mut(),
-                )
-                .await;
+                for event in parser.finish() {
+                    if !forward_with_xml(&tx, event, xml_parser.as_mut()).await {
+                        return;
+                    }
+                }
             }
         });
 
@@ -451,6 +503,7 @@ pub struct OpenAiSseParser {
     usage: Usage,
     active_tools: BTreeSet<usize>,
     closed_tools: bool,
+    pending_finish: Option<StopReason>,
     done_emitted: bool,
 }
 
@@ -463,6 +516,26 @@ impl OpenAiSseParser {
         self.usage
     }
 
+    /// Flushes any deferred finish/done events on stream EOF.
+    pub fn finish(&mut self) -> Vec<CanonicalEvent> {
+        if self.done_emitted {
+            return Vec::new();
+        }
+        self.done_emitted = true;
+        let mut events = self.close_open_tools();
+        let stop_reason = self
+            .pending_finish
+            .take()
+            .unwrap_or(if self.active_tools.is_empty() {
+                StopReason::EndTurn
+            } else {
+                StopReason::ToolUse
+            });
+        events.push(CanonicalEvent::Usage(self.usage));
+        events.push(CanonicalEvent::Done { stop_reason });
+        events
+    }
+
     pub fn parse_line(&mut self, line: &str) -> Result<Vec<CanonicalEvent>, BackendError> {
         let trimmed = line.trim();
         let Some(data) = trimmed.strip_prefix("data:") else {
@@ -473,27 +546,18 @@ impl OpenAiSseParser {
             return Ok(Vec::new());
         }
         if data == "[DONE]" {
-            if self.done_emitted {
-                return Ok(Vec::new());
-            }
-            self.done_emitted = true;
-            let mut events = self.close_open_tools();
-            let stop_reason = if self.active_tools.is_empty() {
-                StopReason::EndTurn
-            } else {
-                StopReason::ToolUse
-            };
-            events.push(CanonicalEvent::Usage(self.usage));
-            events.push(CanonicalEvent::Done { stop_reason });
-            return Ok(events);
+            return Ok(self.finish());
         }
 
         let val: Value = serde_json::from_str(data)
             .map_err(|e| BackendError::Protocol(format!("invalid vscode-lm SSE JSON: {e}")))?;
 
-        if let Some(u) = val.get("usage") {
+        let has_usage = if let Some(u) = val.get("usage").filter(|u| !u.is_null()) {
             self.usage = parse_openai_usage(u);
-        }
+            true
+        } else {
+            false
+        };
 
         let mut events = Vec::new();
         if let Some(choice) = val.get("choices").and_then(|c| c.get(0)) {
@@ -538,13 +602,19 @@ impl OpenAiSseParser {
             if let Some(finish) = choice.get("finish_reason").and_then(Value::as_str)
                 && !self.done_emitted
             {
-                self.done_emitted = true;
+                let stop_reason = map_openai_finish_reason(finish);
                 events.extend(self.close_open_tools());
-                events.push(CanonicalEvent::Usage(self.usage));
-                events.push(CanonicalEvent::Done {
-                    stop_reason: map_openai_finish_reason(finish),
-                });
+                if has_usage {
+                    self.done_emitted = true;
+                    events.push(CanonicalEvent::Usage(self.usage));
+                    events.push(CanonicalEvent::Done { stop_reason });
+                } else {
+                    // Defer Done so a subsequent usage-only chunk (`choices: []`) is not lost.
+                    self.pending_finish = Some(stop_reason);
+                }
             }
+        } else if has_usage && self.pending_finish.is_some() && !self.done_emitted {
+            events.extend(self.finish());
         }
         Ok(events)
     }

@@ -251,12 +251,17 @@ async fn handle_ui_state(State(state): State<UiState>) -> Json<Value> {
     let pool = state.backend.snapshot_for_ui(state.primary_backend);
     let telemetry = state.telemetry.snapshot();
     let tls_diagnostics = state.diagnostics.snapshot();
+    let local_preroute = state
+        .backend
+        .local_preroute_config()
+        .map(sanitize_local_preroute);
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "primary_backend": state.primary_backend.as_str(),
         "listeners": state.listeners,
         "config_path": state.config_path.display().to_string(),
         "pool": pool,
+        "local_preroute": local_preroute,
         "telemetry": telemetry,
         "tls_diagnostics": tls_diagnostics,
     }))
@@ -366,6 +371,33 @@ struct SanitizedVscodeLmView {
 }
 
 #[derive(Debug, Serialize)]
+struct SanitizedLocalPreRouteView {
+    enabled: bool,
+    url: String,
+    model: String,
+    token_configured: bool,
+    max_prompt_chars: usize,
+    max_messages: usize,
+    allow_tools: bool,
+    allow_structured: bool,
+    timeout_secs: u64,
+}
+
+fn sanitize_local_preroute(cfg: &LocalPreRouteConfig) -> SanitizedLocalPreRouteView {
+    SanitizedLocalPreRouteView {
+        enabled: cfg.enabled,
+        url: cfg.url.clone(),
+        model: cfg.model.clone(),
+        token_configured: cfg.token.as_deref().is_some_and(|t| !t.trim().is_empty()),
+        max_prompt_chars: cfg.max_prompt_chars,
+        max_messages: cfg.max_messages,
+        allow_tools: cfg.allow_tools,
+        allow_structured: cfg.allow_structured,
+        timeout_secs: cfg.timeout_secs,
+    }
+}
+
+#[derive(Debug, Serialize)]
 struct SanitizedConfigView {
     config_path: String,
     exists: bool,
@@ -376,7 +408,7 @@ struct SanitizedConfigView {
     aliases: BTreeMap<String, ModelAliasTarget>,
     vscode_lm: SanitizedVscodeLmView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    local_preroute: Option<LocalPreRouteConfig>,
+    local_preroute: Option<SanitizedLocalPreRouteView>,
 }
 
 fn sanitize_config(
@@ -401,7 +433,7 @@ fn sanitize_config(
             url: cfg.vscode_lm.url.clone(),
             token_configured,
         },
-        local_preroute: cfg.local_preroute.clone(),
+        local_preroute: cfg.local_preroute.as_ref().map(sanitize_local_preroute),
     }
 }
 
@@ -424,6 +456,7 @@ async fn handle_get_config(State(state): State<UiState>) -> Response {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VscodeLmUpdateInput {
     #[serde(default)]
     url: Option<String>,
@@ -436,6 +469,52 @@ struct VscodeLmUpdateInput {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalPreRouteUpdateInput {
+    #[serde(default)]
+    enabled: bool,
+    url: String,
+    model: String,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    clear_token: bool,
+    #[serde(default = "default_ui_preroute_max_prompt_chars")]
+    max_prompt_chars: usize,
+    #[serde(default = "default_ui_preroute_max_messages")]
+    max_messages: usize,
+    #[serde(default)]
+    allow_tools: bool,
+    #[serde(default)]
+    allow_structured: bool,
+    #[serde(default = "default_ui_preroute_timeout_secs")]
+    timeout_secs: u64,
+}
+
+fn default_ui_preroute_max_prompt_chars() -> usize {
+    600
+}
+
+fn default_ui_preroute_max_messages() -> usize {
+    4
+}
+
+fn default_ui_preroute_timeout_secs() -> u64 {
+    10
+}
+
+/// Distinguishes omitted `local_preroute` (`None`, preserve existing) from explicit `null`
+/// (`Some(None)`, clear existing) and object updates (`Some(Some(val))`).
+fn deserialize_optional_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConfigUpdatePayload {
     #[serde(default)]
     pool: Vec<BackendId>,
@@ -447,8 +526,8 @@ struct ConfigUpdatePayload {
     aliases: BTreeMap<String, ModelAliasTarget>,
     #[serde(default)]
     vscode_lm: Option<VscodeLmUpdateInput>,
-    #[serde(default)]
-    local_preroute: Option<LocalPreRouteConfig>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    local_preroute: Option<Option<LocalPreRouteUpdateInput>>,
 }
 
 async fn handle_put_config(
@@ -456,10 +535,21 @@ async fn handle_put_config(
     Json(payload): Json<ConfigUpdatePayload>,
 ) -> Response {
     let existing = if state.config_path.exists() {
-        load_config(Some(&state.config_path))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        match load_config(Some(&state.config_path)) {
+            Ok(Some(cfg)) => cfg,
+            Ok(None) => SubrunConfig::default(),
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": format!(
+                            "refusing to overwrite unreadable existing config.json: {err}"
+                        )
+                    })),
+                )
+                    .into_response();
+            }
+        }
     } else {
         SubrunConfig::default()
     };
@@ -481,6 +571,32 @@ async fn handle_put_config(
         None => existing.vscode_lm,
     };
 
+    let local_preroute = match payload.local_preroute {
+        None => existing.local_preroute,
+        Some(None) => None,
+        Some(Some(update)) => {
+            let prev_tok = existing.local_preroute.and_then(|p| p.token);
+            let token = if update.clear_token {
+                None
+            } else if let Some(new_tok) = update.token.filter(|t| !t.trim().is_empty()) {
+                Some(new_tok)
+            } else {
+                prev_tok
+            };
+            Some(LocalPreRouteConfig {
+                enabled: update.enabled,
+                url: update.url,
+                model: update.model,
+                token,
+                max_prompt_chars: update.max_prompt_chars,
+                max_messages: update.max_messages,
+                allow_tools: update.allow_tools,
+                allow_structured: update.allow_structured,
+                timeout_secs: update.timeout_secs,
+            })
+        }
+    };
+
     let updated = SubrunConfig {
         pool: payload.pool,
         sticky_ttl_secs: payload.sticky_ttl_secs,
@@ -488,7 +604,7 @@ async fn handle_put_config(
         quotas: payload.quotas,
         aliases: payload.aliases,
         vscode_lm,
-        local_preroute: payload.local_preroute.or(existing.local_preroute),
+        local_preroute,
     };
 
     if let Err(err) = save_config_atomic(&state.config_path, &updated) {
@@ -502,7 +618,7 @@ async fn handle_put_config(
 
     Json(json!({
         "ok": true,
-        "restart_note": "Saved atomically. Restart `subrun serve` to reload pool membership or aliases.",
+        "restart_note": "Saved atomically. Restart `subrun serve` to reload pool, aliases, quotas, vscode_lm, or local_preroute.",
         "config": sanitize_config(&state.config_path, true, &updated),
     }))
     .into_response()

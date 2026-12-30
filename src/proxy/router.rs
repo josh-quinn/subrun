@@ -3,12 +3,13 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -96,6 +97,14 @@ pub fn build_router_with_telemetry<B: Backend + 'static>(
             post(handle_anthropic_messages::<B>),
         )
         .route(
+            "/v1/models/{*model_action}",
+            post(handle_gemini_generate::<B>),
+        )
+        .route(
+            "/gemini/v1/models/{*model_action}",
+            post(handle_gemini_generate::<B>),
+        )
+        .route(
             "/v1beta/models/{*model_action}",
             post(handle_gemini_generate::<B>),
         )
@@ -138,7 +147,7 @@ async fn electron_origin_cors(req: Request, next: Next) -> Response {
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
             HeaderValue::from_static(
-                "authorization, content-type, x-api-key, anthropic-version, anthropic-dangerous-direct-browser-access",
+                "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access, openai-beta, x-goog-api-key, x-goog-api-client",
             ),
         );
         headers.insert(header::VARY, HeaderValue::from_static("Origin"));
@@ -160,8 +169,8 @@ async fn handle_openai_chat<B: Backend + 'static>(
 ) -> Response {
     let started = Instant::now();
     let id = format!("chatcmpl-{}", Uuid::new_v4().simple());
-    let req = match openai::parse_chat_completion_request(&body) {
-        Ok(req) => req,
+    let (req, include_usage) = match openai::parse_chat_completion_request_with_options(&body) {
+        Ok(parsed) => parsed,
         Err(err) => {
             if let Some(hub) = &state.telemetry {
                 hub.record_request_started(
@@ -239,7 +248,8 @@ async fn handle_openai_chat<B: Backend + 'static>(
             model.clone(),
             started,
         );
-        let encoder = OpenAiStreamEncoder::new(id, model, created);
+        let encoder =
+            OpenAiStreamEncoder::new(id, model, created).with_include_usage(include_usage);
         sse_response(event_stream_to_sse(rx, encoder))
     } else {
         match collect_non_streaming(rx).await {
@@ -248,12 +258,15 @@ async fn handle_openai_chat<B: Backend + 'static>(
                     collected.text = normalize_json_output(&collected.text);
                 }
                 if let Some(hub) = &state.telemetry {
+                    let chosen_backend = collected
+                        .selected_backend
+                        .unwrap_or_else(|| state.backend_id.as_str().to_owned());
                     hub.record_request_completed(RequestTelemetryRecord {
                         id: id.clone(),
                         timestamp_unix_secs: unix_timestamp_secs(),
                         protocol: protocol_label(ProviderProtocol::OpenAiChat).to_owned(),
                         model: model.clone(),
-                        backend: state.backend_id.as_str().to_owned(),
+                        backend: chosen_backend,
                         stream: false,
                         status_code: StatusCode::OK.as_u16(),
                         latency_ms: started.elapsed().as_millis() as u64,
@@ -306,41 +319,42 @@ async fn handle_anthropic_messages<B: Backend + 'static>(
 ) -> Response {
     let started = Instant::now();
     let id = format!("msg_{}", Uuid::new_v4().simple());
-    let req = match anthropic::parse_messages_request(&body) {
-        Ok(req) => req,
-        Err(err) => {
-            if let Some(hub) = &state.telemetry {
-                hub.record_request_started(
-                    &id,
+    let req =
+        match anthropic::parse_messages_request_with_vault(&body, Some(&state.reasoning_vault)) {
+            Ok(req) => req,
+            Err(err) => {
+                if let Some(hub) = &state.telemetry {
+                    hub.record_request_started(
+                        &id,
+                        ProviderProtocol::AnthropicMessages,
+                        "unknown",
+                        state.backend_id,
+                        false,
+                    );
+                    hub.record_request_completed(RequestTelemetryRecord {
+                        id: id.clone(),
+                        timestamp_unix_secs: unix_timestamp_secs(),
+                        protocol: protocol_label(ProviderProtocol::AnthropicMessages).to_owned(),
+                        model: "unknown".to_owned(),
+                        backend: state.backend_id.as_str().to_owned(),
+                        stream: false,
+                        status_code: StatusCode::BAD_REQUEST.as_u16(),
+                        latency_ms: started.elapsed().as_millis() as u64,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tool_names: Vec::new(),
+                        stop_reason: None,
+                        error_summary: Some(err.to_string()),
+                    });
+                }
+                return error_response(
                     ProviderProtocol::AnthropicMessages,
-                    "unknown",
-                    state.backend_id,
-                    false,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    &err.to_string(),
                 );
-                hub.record_request_completed(RequestTelemetryRecord {
-                    id: id.clone(),
-                    timestamp_unix_secs: unix_timestamp_secs(),
-                    protocol: protocol_label(ProviderProtocol::AnthropicMessages).to_owned(),
-                    model: "unknown".to_owned(),
-                    backend: state.backend_id.as_str().to_owned(),
-                    stream: false,
-                    status_code: StatusCode::BAD_REQUEST.as_u16(),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    tool_names: Vec::new(),
-                    stop_reason: None,
-                    error_summary: Some(err.to_string()),
-                });
             }
-            return error_response(
-                ProviderProtocol::AnthropicMessages,
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                &err.to_string(),
-            );
-        }
-    };
+        };
 
     let model = req.model.clone();
     let stream = req.stream;
@@ -383,7 +397,8 @@ async fn handle_anthropic_messages<B: Backend + 'static>(
             model.clone(),
             started,
         );
-        let encoder = AnthropicStreamEncoder::new(id, model);
+        let encoder =
+            AnthropicStreamEncoder::new(id, model).with_vault(Arc::clone(&state.reasoning_vault));
         sse_response(event_stream_to_sse(rx, encoder))
     } else {
         match collect_non_streaming(rx).await {
@@ -391,13 +406,25 @@ async fn handle_anthropic_messages<B: Backend + 'static>(
                 if output_format != OutputFormat::Text {
                     collected.text = normalize_json_output(&collected.text);
                 }
+                let sealed_handles = state
+                    .reasoning_vault
+                    .associate_response(&id, &collected.reasoning_signatures);
+                let sealed_pairs: Vec<_> = collected
+                    .reasoning_signatures
+                    .iter()
+                    .map(|s| s.kind)
+                    .zip(sealed_handles)
+                    .collect();
                 if let Some(hub) = &state.telemetry {
+                    let chosen_backend = collected
+                        .selected_backend
+                        .unwrap_or_else(|| state.backend_id.as_str().to_owned());
                     hub.record_request_completed(RequestTelemetryRecord {
                         id: id.clone(),
                         timestamp_unix_secs: unix_timestamp_secs(),
                         protocol: protocol_label(ProviderProtocol::AnthropicMessages).to_owned(),
                         model: model.clone(),
-                        backend: state.backend_id.as_str().to_owned(),
+                        backend: chosen_backend,
                         stream: false,
                         status_code: StatusCode::OK.as_u16(),
                         latency_ms: started.elapsed().as_millis() as u64,
@@ -415,11 +442,12 @@ async fn handle_anthropic_messages<B: Backend + 'static>(
                         hub.publish_pool_updated(snap);
                     }
                 }
-                Json(anthropic::encode_non_streaming_response(
+                Json(anthropic::encode_non_streaming_response_with_signatures(
                     &id,
                     &model,
                     collected.text,
                     collected.tool_calls,
+                    &sealed_pairs,
                     collected.usage,
                     collected.stop_reason,
                 ))
@@ -489,6 +517,7 @@ fn tap_telemetry_stream<B: Backend + 'static>(
     };
     let (tx, out_rx) = mpsc::channel(64);
     tokio::spawn(async move {
+        let mut actual_backend = state.backend_id.as_str().to_owned();
         let mut input_tokens = 0u64;
         let mut output_tokens = 0u64;
         let mut tool_names: Vec<String> = Vec::new();
@@ -498,6 +527,9 @@ fn tap_telemetry_stream<B: Backend + 'static>(
 
         while let Some(item) = rx.recv().await {
             match &item {
+                Ok(CanonicalEvent::BackendSelected(b)) => {
+                    actual_backend = b.clone();
+                }
                 Ok(CanonicalEvent::ToolCallStart { name, .. }) => {
                     tool_names.push(name.clone());
                 }
@@ -524,7 +556,7 @@ fn tap_telemetry_stream<B: Backend + 'static>(
             timestamp_unix_secs: unix_timestamp_secs(),
             protocol: protocol_label(protocol).to_owned(),
             model,
-            backend: state.backend_id.as_str().to_owned(),
+            backend: actual_backend,
             stream: true,
             status_code,
             latency_ms: started.elapsed().as_millis() as u64,
@@ -680,6 +712,35 @@ fn backend_error_response(protocol: ProviderProtocol, err: BackendError) -> Resp
     resp
 }
 
+fn json_array_stream_response<S>(stream: S) -> Response
+where
+    S: futures_util::Stream<Item = Result<Bytes, std::convert::Infallible>> + Send + 'static,
+{
+    let mut resp = Response::new(Body::from_stream(stream));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp
+}
+
+fn gemini_rpc_status(err_type: &str, status: StatusCode) -> &'static str {
+    match err_type {
+        "invalid_request_error" | "INVALID_ARGUMENT" => "INVALID_ARGUMENT",
+        "rate_limit_error" | "RESOURCE_EXHAUSTED" => "RESOURCE_EXHAUSTED",
+        _ => match status {
+            StatusCode::BAD_REQUEST => "INVALID_ARGUMENT",
+            StatusCode::TOO_MANY_REQUESTS => "RESOURCE_EXHAUSTED",
+            StatusCode::UNAUTHORIZED => "UNAUTHENTICATED",
+            StatusCode::FORBIDDEN => "PERMISSION_DENIED",
+            StatusCode::NOT_FOUND => "NOT_FOUND",
+            _ => "INTERNAL",
+        },
+    }
+}
+
 fn error_response(
     protocol: ProviderProtocol,
     status: StatusCode,
@@ -704,7 +765,7 @@ fn error_response(
             "error": {
                 "code": status.as_u16(),
                 "message": message,
-                "status": err_type,
+                "status": gemini_rpc_status(err_type, status),
             }
         }),
     };
@@ -813,7 +874,8 @@ async fn handle_openai_responses<B: Backend + 'static>(
             model.clone(),
             started,
         );
-        let encoder = OpenAiResponsesStreamEncoder::new(id, model, created_at);
+        let encoder = OpenAiResponsesStreamEncoder::new(id, model, created_at)
+            .with_vault(Arc::clone(&state.reasoning_vault));
         sse_response(event_stream_to_sse(rx, encoder))
     } else {
         match collect_non_streaming(rx).await {
@@ -839,12 +901,15 @@ async fn handle_openai_responses<B: Backend + 'static>(
                         .save(id.clone(), model.clone(), prior_system, history);
                 }
                 if let Some(hub) = &state.telemetry {
+                    let chosen_backend = collected
+                        .selected_backend
+                        .unwrap_or_else(|| state.backend_id.as_str().to_owned());
                     hub.record_request_completed(RequestTelemetryRecord {
                         id: id.clone(),
                         timestamp_unix_secs: unix_timestamp_secs(),
                         protocol: protocol_label(ProviderProtocol::OpenAiResponses).to_owned(),
                         model: model.clone(),
-                        backend: state.backend_id.as_str().to_owned(),
+                        backend: chosen_backend,
                         stream: false,
                         status_code: StatusCode::OK.as_u16(),
                         latency_ms: started.elapsed().as_millis() as u64,
@@ -915,6 +980,7 @@ fn tap_responses_store_stream(
             std::collections::BTreeMap::new();
         let mut sigs = Vec::new();
         let mut had_err = false;
+        let mut client_disconnected = false;
 
         while let Some(item) = rx.recv().await {
             match &item {
@@ -935,11 +1001,12 @@ fn tap_responses_store_stream(
                 _ => {}
             }
             if tx.send(item).await.is_err() {
+                client_disconnected = true;
                 break;
             }
         }
 
-        if !had_err {
+        if !had_err && !client_disconnected {
             let _ = vault.associate_response(&response_id, &sigs);
             let tool_calls = partials
                 .into_values()
@@ -964,13 +1031,24 @@ fn tap_responses_store_stream(
     out_rx
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct GeminiQuery {
+    #[serde(default)]
+    alt: Option<String>,
+}
+
 async fn handle_gemini_generate<B: Backend + 'static>(
     State(state): State<AppState<B>>,
     AxumPath(model_action): AxumPath<String>,
+    Query(query): Query<GeminiQuery>,
     body: Bytes,
 ) -> Response {
     let started = Instant::now();
     let id = format!("gem_{}", Uuid::new_v4().simple());
+    let sse_mode = query
+        .alt
+        .as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case("sse"));
     let route = match gemini::parse_gemini_model_action(&model_action) {
         Ok(r) => r,
         Err(err) => {
@@ -1060,8 +1138,15 @@ async fn handle_gemini_generate<B: Backend + 'static>(
             model.clone(),
             started,
         );
-        let encoder = GeminiStreamEncoder::new(model);
-        sse_response(event_stream_to_sse(rx, encoder))
+        let encoder = GeminiStreamEncoder::new(model)
+            .with_vault(Arc::clone(&state.reasoning_vault))
+            .with_sse_mode(sse_mode);
+        let byte_stream = event_stream_to_sse(rx, encoder);
+        if sse_mode {
+            sse_response(byte_stream)
+        } else {
+            json_array_stream_response(byte_stream)
+        }
     } else {
         match collect_non_streaming(rx).await {
             Ok(mut collected) => {
@@ -1072,12 +1157,15 @@ async fn handle_gemini_generate<B: Backend + 'static>(
                     .reasoning_vault
                     .associate_response(&id, &collected.reasoning_signatures);
                 if let Some(hub) = &state.telemetry {
+                    let chosen_backend = collected
+                        .selected_backend
+                        .unwrap_or_else(|| state.backend_id.as_str().to_owned());
                     hub.record_request_completed(RequestTelemetryRecord {
                         id: id.clone(),
                         timestamp_unix_secs: unix_timestamp_secs(),
                         protocol: protocol_label(ProviderProtocol::GeminiGenerate).to_owned(),
                         model: model.clone(),
-                        backend: state.backend_id.as_str().to_owned(),
+                        backend: chosen_backend,
                         stream: false,
                         status_code: StatusCode::OK.as_u16(),
                         latency_ms: started.elapsed().as_millis() as u64,

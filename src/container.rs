@@ -218,6 +218,9 @@ pub fn build_sidecar_script(transparent_port: u16) -> String {
            exit 1\n\
          fi\n\
          iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination \"${{host_ip}}:{transparent_port}\"\n\
+         if command -v ip6tables >/dev/null 2>&1; then\n\
+           ip6tables -A OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset 2>/dev/null || ip6tables -A OUTPUT -p tcp --dport 443 -j DROP 2>/dev/null || true\n\
+         fi\n\
          trap 'exit 0' INT TERM\n\
          echo \"{SIDECAR_READY_MARKER}\"\n\
          while :; do sleep 3600 & wait $!; done"
@@ -232,6 +235,7 @@ pub fn build_sidecar_docker_args(name: &str, image: &str, transparent_port: u16)
         "--rm".to_owned(),
         "--name".to_owned(),
         name.to_owned(),
+        "--add-host=host.docker.internal:host-gateway".to_owned(),
         "--cap-add=NET_ADMIN".to_owned(),
         "--entrypoint".to_owned(),
         "sh".to_owned(),
@@ -341,6 +345,8 @@ pub fn build_target_docker_args(
         format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}"),
         "-e".to_owned(),
         format!("GEMINI_API_KEY={DUMMY_API_KEY}"),
+        "-e".to_owned(),
+        format!("GOOGLE_API_KEY={DUMMY_API_KEY}"),
         "-e".to_owned(),
         "SSL_CERT_FILE=/etc/subrun-ca-bundle.pem".to_owned(),
         "-e".to_owned(),

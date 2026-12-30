@@ -95,14 +95,12 @@ resolve_engine() {
     auto)
       if command -v unshare >/dev/null 2>&1 && command -v slirp4netns >/dev/null 2>&1; then
         echo "slirp4netns"
-      elif command -v unshare >/dev/null 2>&1 && command -v gvproxy >/dev/null 2>&1; then
-        echo "gvisor-tap-vsock"
       elif command -v graftcp >/dev/null 2>&1; then
         echo "graftcp"
       elif [[ "$dry_run" == "true" ]]; then
         echo "slirp4netns"
       else
-        echo "ERROR: no rootless engine found (install slirp4netns, gvproxy, or graftcp)" >&2
+        echo "ERROR: no rootless engine found (install slirp4netns or graftcp; gvisor-tap-vsock requires explicit --engine gvisor-tap-vsock)" >&2
         exit 1
       fi
       ;;
@@ -127,6 +125,7 @@ fi
 export OPENAI_API_KEY="sk-subrun-local"
 export ANTHROPIC_API_KEY="sk-subrun-local"
 export GEMINI_API_KEY="sk-subrun-local"
+export GOOGLE_API_KEY="sk-subrun-local"
 export NODE_USE_ENV_PROXY="1"
 export NO_PROXY="127.0.0.1,localhost"
 export no_proxy="127.0.0.1,localhost"
@@ -178,6 +177,9 @@ if [[ "$selected" == "slirp4netns" ]]; then
     shift
     ip link set lo up
     iptables -t nat -A OUTPUT -p tcp --dport 443 -j DNAT --to-destination "10.0.2.2:$1"
+    if command -v ip6tables >/dev/null 2>&1; then
+      ip6tables -A OUTPUT -p tcp --dport 443 -j REJECT --reject-with tcp-reset 2>/dev/null || ip6tables -A OUTPUT -p tcp --dport 443 -j DROP 2>/dev/null || true
+    fi
     shift
     exec "$@"
   ' -- "$ready_fifo" "$transparent_port" "$@" &

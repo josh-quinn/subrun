@@ -622,10 +622,16 @@ fn build_claude_stream_json_args_emits_required_flags_and_optional_system_prompt
         "--disable-slash-commands",
         "--permission-mode",
         "dontAsk",
+        "--model",
+        "claude-sonnet-4-5",
         "--system-prompt",
         "You are concise.",
     ];
     assert_eq!(args, expected);
+
+    let mut non_claude = base_req(Vec::new());
+    non_claude.model = "gpt-4o".to_owned();
+    assert!(!build_claude_stream_json_args(&non_claude).contains(&"--model".to_owned()));
 
     let mut no_sys = base_req(Vec::new());
     no_sys.system = Some("   ".to_owned());

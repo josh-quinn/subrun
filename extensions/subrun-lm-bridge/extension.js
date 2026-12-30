@@ -55,6 +55,7 @@ async function startBridge(context) {
     constructors: {
       LanguageModelChatMessage: vscode.LanguageModelChatMessage,
       LanguageModelTextPart: vscode.LanguageModelTextPart,
+      LanguageModelDataPart: vscode.LanguageModelDataPart,
       LanguageModelToolCallPart: vscode.LanguageModelToolCallPart,
       LanguageModelToolResultPart: vscode.LanguageModelToolResultPart,
       LanguageModelChatToolMode: vscode.LanguageModelChatToolMode,

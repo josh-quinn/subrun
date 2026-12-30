@@ -1,3 +1,6 @@
+use std::collections::VecDeque;
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -83,6 +86,7 @@ pub fn parse_gemini_request(
 
     let mut messages = Vec::new();
     let mut call_counter = 0usize;
+    let mut pending_call_ids: VecDeque<(String, String)> = VecDeque::new();
     let mut total_images = 0usize;
     for content in &raw.contents {
         let Some(obj) = content.as_object() else {
@@ -92,7 +96,7 @@ pub fn parse_gemini_request(
         };
         let role_raw = obj.get("role").and_then(Value::as_str).unwrap_or("user");
         let role = match role_raw {
-            "user" => CanonicalRole::User,
+            "user" | "function" => CanonicalRole::User,
             "model" | "assistant" => CanonicalRole::Assistant,
             other => {
                 return Err(ProtocolError::InvalidRequest(format!(
@@ -111,7 +115,11 @@ pub fn parse_gemini_request(
         let mut images: Vec<ImageAttachment> = Vec::new();
 
         for part in parts {
-            if let Some(t) = part.get("text").and_then(Value::as_str) {
+            let is_thought = part
+                .get("thought")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !is_thought && let Some(t) = part.get("text").and_then(Value::as_str) {
                 text_parts.push(t.to_owned());
             }
             if part.get("fileData").is_some() || part.get("file_data").is_some() {
@@ -184,6 +192,7 @@ pub fn parse_gemini_request(
                     .get("args")
                     .cloned()
                     .unwrap_or_else(|| Value::Object(Map::new()));
+                pending_call_ids.push_back((name.to_owned(), id.clone()));
                 tool_calls.push(ToolCall {
                     id,
                     name: name.to_owned(),
@@ -200,6 +209,13 @@ pub fn parse_gemini_request(
                     .get("id")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
+                    .or_else(|| {
+                        pending_call_ids
+                            .iter()
+                            .position(|(fn_name, _)| fn_name == name)
+                            .and_then(|pos| pending_call_ids.remove(pos))
+                            .map(|(_, id)| id)
+                    })
                     .unwrap_or_else(|| name.to_owned());
                 let resp_val = fr.get("response").cloned().unwrap_or(Value::Null);
                 let content_str = match resp_val {
@@ -218,20 +234,20 @@ pub fn parse_gemini_request(
             for tr in tool_results {
                 messages.push(CanonicalMessage {
                     role: CanonicalRole::Tool,
-                    content: String::new(),
+                    content: tr.content.clone(),
                     tool_calls: Vec::new(),
                     tool_result: Some(tr),
                     reasoning_signatures: Vec::new(),
                     images: Vec::new(),
                 });
             }
-            if !text_parts.is_empty() || !images.is_empty() {
+            if !text_parts.is_empty() || !images.is_empty() || !signatures.is_empty() {
                 messages.push(CanonicalMessage {
                     role,
                     content: text_parts.join("\n"),
                     tool_calls: Vec::new(),
                     tool_result: None,
-                    reasoning_signatures: Vec::new(),
+                    reasoning_signatures: signatures,
                     images,
                 });
             }
@@ -405,30 +421,35 @@ pub fn encode_gemini_non_streaming(
     stop_reason: StopReason,
 ) -> Value {
     let mut parts = Vec::new();
+    let mut sig_iter = sealed_signatures.iter();
     if !text.is_empty() || (tool_calls.is_empty() && sealed_signatures.is_empty()) {
         let mut p = json!({ "text": text });
-        if let Some(sig) = sealed_signatures.first()
+        if let Some(sig) = sig_iter.next()
             && let Some(obj) = p.as_object_mut()
         {
             obj.insert("thoughtSignature".to_owned(), Value::String(sig.clone()));
         }
         parts.push(p);
     }
-    for (idx, call) in tool_calls.into_iter().enumerate() {
+    for call in tool_calls {
         let mut p = json!({
             "functionCall": {
                 "name": call.name,
                 "args": call.arguments,
             }
         });
-        if idx == 0
-            && text.is_empty()
-            && let Some(sig) = sealed_signatures.first()
+        if let Some(sig) = sig_iter.next()
             && let Some(obj) = p.as_object_mut()
         {
             obj.insert("thoughtSignature".to_owned(), Value::String(sig.clone()));
         }
         parts.push(p);
+    }
+    for extra_sig in sig_iter {
+        parts.push(json!({
+            "text": "",
+            "thoughtSignature": extra_sig,
+        }));
     }
 
     let finish_reason = match stop_reason {
@@ -454,10 +475,14 @@ pub fn encode_gemini_non_streaming(
     })
 }
 
-/// SSE encoder for Google Gemini `:streamGenerateContent?alt=sse`.
+/// Streaming encoder for Google Gemini `:streamGenerateContent` (both `?alt=sse` and JSON array).
 pub struct GeminiStreamEncoder {
     model: String,
-    pending_calls: Vec<(String, String)>,
+    pending_calls: Vec<(String, String, bool)>,
+    pending_sig: Option<String>,
+    vault: Option<Arc<ReasoningVault>>,
+    sse_mode: bool,
+    emitted_any_chunk: bool,
     usage: Usage,
     finished: bool,
 }
@@ -467,15 +492,106 @@ impl GeminiStreamEncoder {
         Self {
             model,
             pending_calls: Vec::new(),
+            pending_sig: None,
+            vault: None,
+            sse_mode: true,
+            emitted_any_chunk: false,
             usage: Usage::default(),
             finished: false,
         }
+    }
+
+    pub fn with_vault(mut self, vault: Arc<ReasoningVault>) -> Self {
+        self.vault = Some(vault);
+        self
+    }
+
+    pub fn with_sse_mode(mut self, sse_mode: bool) -> Self {
+        self.sse_mode = sse_mode;
+        self
+    }
+
+    fn format_chunk(&mut self, payload: &Value) -> String {
+        if self.sse_mode {
+            format_sse_data(payload)
+        } else {
+            let prefix = if self.emitted_any_chunk { ",\n" } else { "\n" };
+            self.emitted_any_chunk = true;
+            format!("{prefix}{payload}")
+        }
+    }
+
+    fn flush_pending_calls(&mut self) -> Vec<String> {
+        let mut frames = Vec::new();
+        let pending = std::mem::take(&mut self.pending_calls);
+        for (name, raw_args, emitted) in pending {
+            if emitted || name.is_empty() {
+                continue;
+            }
+            let args: Value =
+                serde_json::from_str(&raw_args).unwrap_or_else(|_| Value::Object(Map::new()));
+            let mut part = json!({
+                "functionCall": {
+                    "name": name,
+                    "args": args,
+                }
+            });
+            if let Some(sig) = self.pending_sig.take()
+                && let Some(obj) = part.as_object_mut()
+            {
+                obj.insert("thoughtSignature".to_owned(), Value::String(sig));
+            }
+            frames.push(self.format_chunk(&json!({
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [part],
+                    },
+                    "index": 0,
+                }],
+                "modelVersion": self.model,
+            })));
+        }
+        frames
+    }
+
+    fn emit_terminal(&mut self, finish_reason: &str) -> Vec<String> {
+        self.finished = true;
+        let mut frames = self.flush_pending_calls();
+        let mut parts = Vec::new();
+        if let Some(sig) = self.pending_sig.take() {
+            parts.push(json!({
+                "text": "",
+                "thoughtSignature": sig,
+            }));
+        }
+        frames.push(self.format_chunk(&json!({
+            "candidates": [{
+                "content": { "role": "model", "parts": parts },
+                "finishReason": finish_reason,
+                "index": 0,
+            }],
+            "usageMetadata": {
+                "promptTokenCount": self.usage.input_tokens,
+                "candidatesTokenCount": self.usage.output_tokens,
+                "totalTokenCount": self.usage.input_tokens.saturating_add(self.usage.output_tokens),
+            },
+            "modelVersion": self.model,
+        })));
+        if !self.sse_mode {
+            frames.push("\n]\n".to_owned());
+        }
+        frames
     }
 }
 
 impl SseEncoder for GeminiStreamEncoder {
     fn start_frames(&mut self) -> Vec<String> {
-        Vec::new()
+        if self.sse_mode {
+            Vec::new()
+        } else {
+            vec!["[".to_owned()]
+        }
     }
 
     fn encode_frame(
@@ -486,47 +602,87 @@ impl SseEncoder for GeminiStreamEncoder {
             return Ok(Vec::new());
         }
         match event {
-            CanonicalEvent::TextDelta(delta) => Ok(vec![format_sse_data(&json!({
-                "candidates": [{
-                    "content": {
-                        "role": "model",
-                        "parts": [{ "text": delta }],
-                    },
-                    "index": 0,
-                }],
-                "modelVersion": self.model,
-            }))]),
-            CanonicalEvent::ReasoningSignature(_) => Ok(Vec::new()),
+            CanonicalEvent::BackendSelected(_) => Ok(Vec::new()),
+            CanonicalEvent::TextDelta(delta) => {
+                let mut part = json!({ "text": delta });
+                if let Some(sig) = self.pending_sig.take()
+                    && let Some(obj) = part.as_object_mut()
+                {
+                    obj.insert("thoughtSignature".to_owned(), Value::String(sig));
+                }
+                Ok(vec![self.format_chunk(&json!({
+                    "candidates": [{
+                        "content": {
+                            "role": "model",
+                            "parts": [part],
+                        },
+                        "index": 0,
+                    }],
+                    "modelVersion": self.model,
+                }))])
+            }
+            CanonicalEvent::ReasoningSignature(sig) => {
+                let handle = match &self.vault {
+                    Some(vault) => vault.seal(sig),
+                    None => (!sig.data.is_empty()).then_some(sig.data),
+                };
+                if let Some(h) = handle
+                    && let Some(prev) = self.pending_sig.replace(h)
+                {
+                    return Ok(vec![self.format_chunk(&json!({
+                        "candidates": [{
+                            "content": {
+                                "role": "model",
+                                "parts": [{ "text": "", "thoughtSignature": prev }],
+                            },
+                            "index": 0,
+                        }],
+                        "modelVersion": self.model,
+                    }))]);
+                }
+                Ok(Vec::new())
+            }
             CanonicalEvent::ToolCallStart { index, name, .. } => {
                 while self.pending_calls.len() <= index {
-                    self.pending_calls.push((String::new(), String::new()));
+                    self.pending_calls
+                        .push((String::new(), String::new(), false));
                 }
-                self.pending_calls[index] = (name, String::new());
+                self.pending_calls[index] = (name, String::new(), false);
                 Ok(Vec::new())
             }
             CanonicalEvent::ToolCallDelta {
                 index,
                 arguments_json,
             } => {
-                if let Some((_, buf)) = self.pending_calls.get_mut(index) {
+                if let Some((_, buf, _)) = self.pending_calls.get_mut(index) {
                     buf.push_str(&arguments_json);
                 }
                 Ok(Vec::new())
             }
             CanonicalEvent::ToolCallEnd { index } => {
-                if let Some((name, raw_args)) = self.pending_calls.get(index) {
+                if let Some((name, raw_args, emitted)) = self.pending_calls.get_mut(index)
+                    && !*emitted
+                {
+                    *emitted = true;
+                    let name = name.clone();
                     let args: Value = serde_json::from_str(raw_args)
                         .unwrap_or_else(|_| Value::Object(Map::new()));
-                    return Ok(vec![format_sse_data(&json!({
+                    let mut part = json!({
+                        "functionCall": {
+                            "name": name,
+                            "args": args,
+                        }
+                    });
+                    if let Some(sig) = self.pending_sig.take()
+                        && let Some(obj) = part.as_object_mut()
+                    {
+                        obj.insert("thoughtSignature".to_owned(), Value::String(sig));
+                    }
+                    return Ok(vec![self.format_chunk(&json!({
                         "candidates": [{
                             "content": {
                                 "role": "model",
-                                "parts": [{
-                                    "functionCall": {
-                                        "name": name,
-                                        "args": args,
-                                    }
-                                }],
+                                "parts": [part],
                             },
                             "index": 0,
                         }],
@@ -540,51 +696,34 @@ impl SseEncoder for GeminiStreamEncoder {
                 Ok(Vec::new())
             }
             CanonicalEvent::Done { stop_reason } => {
-                self.finished = true;
                 let finish_reason = match stop_reason {
                     StopReason::MaxTokens => "MAX_TOKENS",
                     _ => "STOP",
                 };
-                Ok(vec![format_sse_data(&json!({
-                    "candidates": [{
-                        "content": { "role": "model", "parts": [] },
-                        "finishReason": finish_reason,
-                        "index": 0,
-                    }],
-                    "usageMetadata": {
-                        "promptTokenCount": self.usage.input_tokens,
-                        "candidatesTokenCount": self.usage.output_tokens,
-                        "totalTokenCount": self.usage.input_tokens.saturating_add(self.usage.output_tokens),
-                    },
-                    "modelVersion": self.model,
-                }))])
+                Ok(self.emit_terminal(finish_reason))
             }
         }
     }
 
     fn error_frames(&mut self, message: &str) -> Vec<String> {
         self.finished = true;
-        vec![format_sse_data(&json!({
+        let mut frames = vec![self.format_chunk(&json!({
             "error": {
                 "code": 502,
                 "message": message,
                 "status": "INTERNAL",
             }
-        }))]
+        }))];
+        if !self.sse_mode {
+            frames.push("\n]\n".to_owned());
+        }
+        frames
     }
 
     fn finish_frames(&mut self) -> Vec<String> {
         if self.finished {
             return Vec::new();
         }
-        self.finished = true;
-        vec![format_sse_data(&json!({
-            "candidates": [{
-                "content": { "role": "model", "parts": [] },
-                "finishReason": "STOP",
-                "index": 0,
-            }],
-            "modelVersion": self.model,
-        }))]
+        self.emit_terminal("STOP")
     }
 }

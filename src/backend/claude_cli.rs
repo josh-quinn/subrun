@@ -19,8 +19,8 @@ use crate::backend::{
 use crate::bridge::mcp::{DEFAULT_MCP_CAPTURE_GRACE, MCP_SERVER_NAME, McpBridge};
 use crate::bridge::xml::{XmlToolCallParser, build_json_output_prompt, build_xml_tool_prompt};
 use crate::domain::{
-    BackendError, BackendId, CanonicalEvent, CanonicalRequest, OutputFormat, StopReason,
-    ToolBridgeMode, ToolDefinition, Usage,
+    BackendError, BackendId, CanonicalEvent, CanonicalRequest, ImageAttachment, OutputFormat,
+    ReasoningSignature, ReasoningSignatureKind, StopReason, ToolBridgeMode, ToolDefinition, Usage,
 };
 use crate::session::{DEFAULT_SESSION_TTL, SessionCache, render_delta_prompt};
 
@@ -70,6 +70,11 @@ pub fn build_claude_args(
         "dontAsk".to_owned(),
     ];
 
+    if req.model.starts_with("claude-") {
+        args.push("--model".to_owned());
+        args.push(req.model.clone());
+    }
+
     if let Some(sys) = req.system.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push("--system-prompt".to_owned());
         args.push(sys.to_owned());
@@ -114,6 +119,11 @@ pub fn build_claude_stream_json_args(req: &CanonicalRequest) -> Vec<String> {
         "--permission-mode".to_owned(),
         "dontAsk".to_owned(),
     ];
+
+    if req.model.starts_with("claude-") {
+        args.push("--model".to_owned());
+        args.push(req.model.clone());
+    }
 
     if let Some(sys) = req.system.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push("--system-prompt".to_owned());
@@ -216,12 +226,35 @@ impl WarmClaudeProcess {
         }
     }
 
-    async fn send_user_message(&mut self, content: &str) -> Result<(), BackendError> {
+    async fn send_user_message(
+        &mut self,
+        content: &str,
+        images: &[ImageAttachment],
+    ) -> Result<(), BackendError> {
+        let message_content = if images.is_empty() {
+            json!(content)
+        } else {
+            let mut blocks = Vec::with_capacity(images.len() + 1);
+            if !content.is_empty() {
+                blocks.push(json!({ "type": "text", "text": content }));
+            }
+            for img in images {
+                blocks.push(json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": img.media_type,
+                        "data": img.data_base64,
+                    }
+                }));
+            }
+            Value::Array(blocks)
+        };
         let frame = json!({
             "type": "user",
             "message": {
                 "role": "user",
-                "content": content,
+                "content": message_content,
             }
         });
         let mut line = serde_json::to_string(&frame)
@@ -235,11 +268,12 @@ impl WarmClaudeProcess {
     async fn run_turn(
         &mut self,
         prompt: &str,
+        images: &[ImageAttachment],
         mut xml_parser: Option<&mut XmlToolCallParser>,
         tx: &mpsc::Sender<Result<CanonicalEvent, BackendError>>,
         emitted_output: &mut bool,
     ) -> Result<WarmTurnOutcome, BackendError> {
-        self.send_user_message(prompt).await?;
+        self.send_user_message(prompt, images).await?;
 
         let mut parser = ClaudeStreamParser::default();
         let mut assistant_text = String::new();
@@ -583,10 +617,20 @@ async fn run_claude_warm_turn(
             "reusing warm claude stream-json worker"
         );
         let delta_prompt = render_delta_prompt(&req.messages[matched.delta_start..]);
+        let delta_images: Vec<ImageAttachment> = req.messages[matched.delta_start..]
+            .iter()
+            .flat_map(|m| m.images.iter().cloned())
+            .collect();
         let mut xml_parser = (!effective_tools.is_empty()).then(XmlToolCallParser::new);
         let outcome = slot
             .process
-            .run_turn(&delta_prompt, xml_parser.as_mut(), tx, emitted_output)
+            .run_turn(
+                &delta_prompt,
+                &delta_images,
+                xml_parser.as_mut(),
+                tx,
+                emitted_output,
+            )
             .await;
 
         match outcome {
@@ -627,9 +671,20 @@ async fn run_claude_warm_turn(
     };
 
     let full_prompt = render_prompt_with_system(&effective_req, false);
+    let full_images: Vec<ImageAttachment> = effective_req
+        .messages
+        .iter()
+        .flat_map(|m| m.images.iter().cloned())
+        .collect();
     let mut xml_parser = (!effective_tools.is_empty()).then(XmlToolCallParser::new);
     match process
-        .run_turn(&full_prompt, xml_parser.as_mut(), tx, emitted_output)
+        .run_turn(
+            &full_prompt,
+            &full_images,
+            xml_parser.as_mut(),
+            tx,
+            emitted_output,
+        )
         .await
     {
         Ok(WarmTurnOutcome::Completed { assistant_text }) => {
@@ -1003,14 +1058,47 @@ impl ClaudeStreamParser {
         {
             self.merge_usage(u);
         }
-        if event.get("type").and_then(Value::as_str) == Some("content_block_delta")
-            && let Some(delta) = event.get("delta")
-            && delta.get("type").and_then(Value::as_str) == Some("text_delta")
-            && let Some(text) = delta.get("text").and_then(Value::as_str)
-            && !text.is_empty()
-        {
-            self.saw_stream_delta = true;
-            return vec![CanonicalEvent::TextDelta(text.to_owned())];
+        match event.get("type").and_then(Value::as_str) {
+            Some("content_block_start") => {
+                if let Some(block) = event.get("content_block")
+                    && block.get("type").and_then(Value::as_str) == Some("redacted_thinking")
+                    && let Some(data) = block.get("data").and_then(Value::as_str)
+                    && !data.is_empty()
+                {
+                    return vec![CanonicalEvent::ReasoningSignature(ReasoningSignature {
+                        kind: ReasoningSignatureKind::AnthropicRedactedThinking,
+                        data: data.to_owned(),
+                    })];
+                }
+            }
+            Some("content_block_delta") => {
+                if let Some(delta) = event.get("delta") {
+                    match delta.get("type").and_then(Value::as_str) {
+                        Some("text_delta") => {
+                            if let Some(text) = delta.get("text").and_then(Value::as_str)
+                                && !text.is_empty()
+                            {
+                                self.saw_stream_delta = true;
+                                return vec![CanonicalEvent::TextDelta(text.to_owned())];
+                            }
+                        }
+                        Some("signature_delta") => {
+                            if let Some(sig) = delta.get("signature").and_then(Value::as_str)
+                                && !sig.is_empty()
+                            {
+                                return vec![CanonicalEvent::ReasoningSignature(
+                                    ReasoningSignature {
+                                        kind: ReasoningSignatureKind::AnthropicSignatureDelta,
+                                        data: sig.to_owned(),
+                                    },
+                                )];
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
         Vec::new()
     }
@@ -1097,8 +1185,19 @@ impl ClaudeStreamParser {
     }
 
     fn merge_usage(&mut self, u: &Value) {
-        if let Some(input) = u.get("input_tokens").and_then(Value::as_u64) {
-            self.usage.input_tokens = input;
+        let base_in = u.get("input_tokens").and_then(Value::as_u64);
+        let cache_create = u
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cache_read = u
+            .get("cache_read_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if let Some(input) = base_in {
+            self.usage.input_tokens = input
+                .saturating_add(cache_create)
+                .saturating_add(cache_read);
         }
         if let Some(output) = u.get("output_tokens").and_then(Value::as_u64) {
             self.usage.output_tokens = output;
