@@ -20,7 +20,7 @@
 ### 🚧 v2.0 Control Plane UI, Next-Gen Protocols & Advanced Interception (In Progress)
 
 - [x] **Phase 5: Embedded Control Plane & Localhost Web Dashboard** — Dedicated loopback `--ui` server, live metadata-safe SSE request/tool inspector, `5h`/`7d` quota & pool controls, TLS diagnostics panel, and validated `config.json`/alias editor + live backend ping tester
-- [ ] **Phase 6: Next-Gen Wire Protocols & Reasoning Vault** — OpenAI `/v1/responses` (`previous_response_id` state), Google Gemini `generateContent`/`streamGenerateContent`, and bounded local reasoning-signature vault
+- [x] **Phase 6: Next-Gen Wire Protocols & Reasoning Vault** — OpenAI `/v1/responses` (`previous_response_id` state), Google Gemini `generateContent`/`streamGenerateContent`, and bounded local reasoning-signature vault
 - [ ] **Phase 7: Multimodal/Vision, New Backends & Hybrid Local Pre-Routing** — Bounded `image_url`/vision forwarding, `codex-acp` and `gemini` CLI adapters, and hybrid loopback Ollama/LM Studio pre-routing with pool failover
 - [ ] **Phase 8: Advanced Interception (Rootless Linux Netstack & macOS Tier 5)** — Rootless non-`CAP_NET_ADMIN` Linux netstack interception and native macOS Tier 5 transparent redirector
 
@@ -76,6 +76,6 @@
 | 3. Multi-Subscription Pooling & VS Code Bridge | v1.0 | 3/3 | Complete | 2026-12-30 |
 | 4. Qubes OS ProxyVM & Detonation VM Boundary | v1.0 | 3/3 | Complete | 2026-12-29 |
 | 5. Embedded Control Plane & Localhost Web Dashboard | v2.0 | 1/1 | Complete | 2026-12-30 |
-| 6. Next-Gen Wire Protocols & Reasoning Vault | v2.0 | 0/TBD | Not started | - |
+| 6. Next-Gen Wire Protocols & Reasoning Vault | v2.0 | 1/1 | Complete | 2026-12-30 |
 | 7. Multimodal/Vision, New Backends & Hybrid Pre-Routing | v2.0 | 0/TBD | Not started | - |
 | 8. Advanced Interception (Rootless Linux & macOS Tier 5) | v2.0 | 0/TBD | Not started | - |

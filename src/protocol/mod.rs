@@ -1,5 +1,8 @@
 pub mod anthropic;
+pub mod gemini;
 pub mod openai;
+pub mod reasoning_vault;
+pub mod responses;
 pub mod sse;
 
 use std::collections::{BTreeMap, BTreeSet};

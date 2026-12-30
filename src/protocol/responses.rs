@@ -1,0 +1,859 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::domain::{
+    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat,
+    ReasoningSignature, ReasoningSignatureKind, StopReason, StreamTransitionError, ToolCall,
+    ToolChoice, ToolDefinition, ToolResult, Usage,
+};
+use crate::protocol::ProtocolError;
+use crate::protocol::reasoning_vault::ReasoningVault;
+use crate::protocol::sse::{SseEncoder, format_sse_event};
+
+pub const MAX_STORED_RESPONSES: usize = 512;
+pub const DEFAULT_RESPONSE_TTL_SECS: u64 = 3_600;
+
+#[derive(Debug, Clone)]
+pub struct StoredResponseTurn {
+    pub model: String,
+    pub system: Option<String>,
+    pub messages: Vec<CanonicalMessage>,
+    expires_at: Instant,
+    last_used: Instant,
+}
+
+/// Bounded LRU+TTL in-memory store enabling OpenAI `/v1/responses` `previous_response_id` chains.
+pub struct ResponseStateStore {
+    max_entries: usize,
+    ttl: Duration,
+    entries: Mutex<HashMap<String, StoredResponseTurn>>,
+}
+
+impl Default for ResponseStateStore {
+    fn default() -> Self {
+        Self::new(
+            MAX_STORED_RESPONSES,
+            Duration::from_secs(DEFAULT_RESPONSE_TTL_SECS),
+        )
+    }
+}
+
+impl ResponseStateStore {
+    pub fn new(max_entries: usize, ttl: Duration) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            ttl,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn get(&self, response_id: &str) -> Option<StoredResponseTurn> {
+        self.get_at(response_id, Instant::now())
+    }
+
+    pub fn get_at(&self, response_id: &str, now: Instant) -> Option<StoredResponseTurn> {
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let expired = map.get(response_id).is_some_and(|e| e.expires_at <= now);
+        if expired {
+            map.remove(response_id);
+            return None;
+        }
+        let entry = map.get_mut(response_id)?;
+        entry.last_used = now;
+        Some(entry.clone())
+    }
+
+    pub fn save(
+        &self,
+        response_id: String,
+        model: String,
+        system: Option<String>,
+        messages: Vec<CanonicalMessage>,
+    ) {
+        self.save_at(response_id, model, system, messages, Instant::now());
+    }
+
+    pub fn save_at(
+        &self,
+        response_id: String,
+        model: String,
+        system: Option<String>,
+        messages: Vec<CanonicalMessage>,
+        now: Instant,
+    ) {
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.retain(|_, v| v.expires_at > now);
+        if !map.contains_key(&response_id)
+            && map.len() >= self.max_entries
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, v)| (v.last_used, v.expires_at))
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+        map.insert(
+            response_id,
+            StoredResponseTurn {
+                model,
+                system,
+                messages,
+                expires_at: now + self.ttl,
+                last_used: now,
+            },
+        );
+    }
+
+    pub fn len(&self) -> usize {
+        let map = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawResponsesRequest {
+    model: String,
+    #[serde(default)]
+    instructions: Option<String>,
+    input: Value,
+    #[serde(default)]
+    previous_response_id: Option<String>,
+    #[serde(default)]
+    stream: bool,
+    #[serde(default)]
+    max_output_tokens: Option<u32>,
+    #[serde(default)]
+    tools: Option<Vec<Value>>,
+    #[serde(default)]
+    tool_choice: Option<Value>,
+    #[serde(default)]
+    text: Option<Value>,
+    #[serde(default = "default_store")]
+    store: bool,
+}
+
+fn default_store() -> bool {
+    true
+}
+
+pub struct ParsedResponsesRequest {
+    pub canonical: CanonicalRequest,
+    pub store: bool,
+}
+
+/// Parses an OpenAI `/v1/responses` JSON payload, reconstructing history when `previous_response_id` is set.
+pub fn parse_responses_request(
+    body: &[u8],
+    store: &ResponseStateStore,
+    vault: &ReasoningVault,
+) -> Result<ParsedResponsesRequest, ProtocolError> {
+    let raw: RawResponsesRequest = serde_json::from_slice(body)?;
+    if raw.model.trim().is_empty() {
+        return Err(ProtocolError::InvalidRequest(
+            "model must not be empty".to_owned(),
+        ));
+    }
+
+    let mut system_parts = Vec::new();
+    let mut messages = Vec::new();
+
+    if let Some(prev_id) = raw
+        .previous_response_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let prior = store.get(prev_id).ok_or_else(|| {
+            ProtocolError::InvalidRequest(format!(
+                "unknown or expired previous_response_id '{prev_id}'"
+            ))
+        })?;
+        if let Some(prev_sys) = prior.system {
+            system_parts.push(prev_sys);
+        }
+        messages.extend(prior.messages);
+    }
+
+    if let Some(instr) = raw
+        .instructions
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        system_parts.push(instr.to_owned());
+    }
+
+    parse_responses_input(&raw.input, vault, &mut system_parts, &mut messages)?;
+    if messages.is_empty() {
+        return Err(ProtocolError::InvalidRequest(
+            "input produced no conversation messages".to_owned(),
+        ));
+    }
+
+    let tools = parse_responses_tools(raw.tools)?;
+    let tool_choice = parse_responses_tool_choice(raw.tool_choice.as_ref(), &tools)?;
+    let output_format = parse_responses_text_format(raw.text.as_ref())?;
+    let system = if system_parts.is_empty() {
+        None
+    } else {
+        Some(system_parts.join("\n\n"))
+    };
+
+    Ok(ParsedResponsesRequest {
+        canonical: CanonicalRequest {
+            model: raw.model,
+            system,
+            messages,
+            stream: raw.stream,
+            max_tokens: raw.max_output_tokens,
+            tools,
+            tool_choice,
+            output_format,
+        },
+        store: raw.store,
+    })
+}
+
+fn parse_responses_input(
+    input: &Value,
+    vault: &ReasoningVault,
+    system_parts: &mut Vec<String>,
+    messages: &mut Vec<CanonicalMessage>,
+) -> Result<(), ProtocolError> {
+    match input {
+        Value::String(text) => {
+            if text.trim().is_empty() {
+                return Err(ProtocolError::InvalidRequest(
+                    "input string must not be empty".to_owned(),
+                ));
+            }
+            messages.push(CanonicalMessage::text(CanonicalRole::User, text.clone()));
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                parse_input_item(item, vault, system_parts, messages)?;
+            }
+            Ok(())
+        }
+        _ => Err(ProtocolError::InvalidRequest(
+            "input must be a string or an array of input items".to_owned(),
+        )),
+    }
+}
+
+fn parse_input_item(
+    item: &Value,
+    vault: &ReasoningVault,
+    system_parts: &mut Vec<String>,
+    messages: &mut Vec<CanonicalMessage>,
+) -> Result<(), ProtocolError> {
+    let Some(obj) = item.as_object() else {
+        return Err(ProtocolError::InvalidRequest(
+            "input array entries must be JSON objects".to_owned(),
+        ));
+    };
+    let item_type = obj.get("type").and_then(Value::as_str).unwrap_or("message");
+
+    match item_type {
+        "message" => {
+            let role = obj.get("role").and_then(Value::as_str).unwrap_or("user");
+            let text = extract_input_content(obj.get("content"))?;
+            match role {
+                "system" | "developer" => {
+                    if !text.is_empty() {
+                        system_parts.push(text);
+                    }
+                }
+                "user" => messages.push(CanonicalMessage::text(CanonicalRole::User, text)),
+                "assistant" => {
+                    messages.push(CanonicalMessage::text(CanonicalRole::Assistant, text))
+                }
+                other => {
+                    return Err(ProtocolError::InvalidRequest(format!(
+                        "unsupported Responses message role '{other}'"
+                    )));
+                }
+            }
+        }
+        "function_call" => {
+            let id = obj
+                .get("call_id")
+                .or_else(|| obj.get("id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "function_call requires non-empty call_id".to_owned(),
+                    )
+                })?;
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "function_call requires non-empty name".to_owned(),
+                    )
+                })?;
+            let arguments = match obj.get("arguments") {
+                Some(Value::String(s)) if !s.trim().is_empty() => {
+                    serde_json::from_str(s).unwrap_or_else(|_| Value::Object(Map::new()))
+                }
+                Some(v @ Value::Object(_)) => v.clone(),
+                _ => Value::Object(Map::new()),
+            };
+            messages.push(CanonicalMessage {
+                role: CanonicalRole::Assistant,
+                content: String::new(),
+                tool_calls: vec![ToolCall {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    arguments,
+                }],
+                tool_result: None,
+                reasoning_signatures: Vec::new(),
+            });
+        }
+        "function_call_output" => {
+            let call_id = obj
+                .get("call_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "function_call_output requires non-empty call_id".to_owned(),
+                    )
+                })?;
+            let output = match obj.get("output") {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => v.to_string(),
+                None => String::new(),
+            };
+            messages.push(CanonicalMessage {
+                role: CanonicalRole::Tool,
+                content: String::new(),
+                tool_calls: Vec::new(),
+                tool_result: Some(ToolResult {
+                    tool_call_id: call_id.to_owned(),
+                    content: output,
+                    is_error: false,
+                }),
+                reasoning_signatures: Vec::new(),
+            });
+        }
+        "reasoning" => {
+            if let Some(enc) = obj.get("encrypted_content").and_then(Value::as_str) {
+                let sig = vault.unseal(enc).unwrap_or(ReasoningSignature {
+                    kind: ReasoningSignatureKind::OpenAiEncryptedReasoning,
+                    data: enc.to_owned(),
+                });
+                if let Some(last) = messages.last_mut()
+                    && last.role == CanonicalRole::Assistant
+                {
+                    last.reasoning_signatures.push(sig);
+                } else {
+                    messages.push(CanonicalMessage {
+                        role: CanonicalRole::Assistant,
+                        content: String::new(),
+                        tool_calls: Vec::new(),
+                        tool_result: None,
+                        reasoning_signatures: vec![sig],
+                    });
+                }
+            }
+        }
+        other => {
+            return Err(ProtocolError::InvalidRequest(format!(
+                "unsupported Responses input item type '{other}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn extract_input_content(raw: Option<&Value>) -> Result<String, ProtocolError> {
+    match raw {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(Value::Array(parts)) => {
+            let mut out = Vec::new();
+            for part in parts {
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    out.push(text);
+                }
+            }
+            Ok(out.join(""))
+        }
+        _ => Err(ProtocolError::InvalidRequest(
+            "Responses message content must be a string or array of parts".to_owned(),
+        )),
+    }
+}
+
+fn parse_responses_tools(raw: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>, ProtocolError> {
+    let Some(items) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            return Err(ProtocolError::InvalidRequest(
+                "Responses tools entries must be objects".to_owned(),
+            ));
+        };
+        let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind != "function" {
+            return Err(ProtocolError::InvalidRequest(format!(
+                "unsupported Responses tool type '{kind}'"
+            )));
+        }
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ProtocolError::InvalidRequest("Responses function tool requires name".to_owned())
+            })?;
+        let description = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let input_schema = obj
+            .get("parameters")
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        out.push(ToolDefinition {
+            name: name.to_owned(),
+            description,
+            input_schema,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_responses_tool_choice(
+    raw: Option<&Value>,
+    tools: &[ToolDefinition],
+) -> Result<ToolChoice, ProtocolError> {
+    match raw {
+        None | Some(Value::Null) => Ok(ToolChoice::Auto),
+        Some(Value::String(s)) => match s.as_str() {
+            "auto" => Ok(ToolChoice::Auto),
+            "none" => Ok(ToolChoice::None),
+            "required" => {
+                if tools.is_empty() {
+                    return Err(ProtocolError::InvalidRequest(
+                        "tool_choice 'required' requires at least one tool".to_owned(),
+                    ));
+                }
+                Ok(ToolChoice::Required)
+            }
+            other => Err(ProtocolError::InvalidRequest(format!(
+                "unsupported Responses tool_choice '{other}'"
+            ))),
+        },
+        Some(Value::Object(map)) => {
+            let name = map
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "object tool_choice requires non-empty name".to_owned(),
+                    )
+                })?;
+            if !tools.iter().any(|t| t.name == name) {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "tool_choice references unknown tool '{name}'"
+                )));
+            }
+            Ok(ToolChoice::Tool(name.to_owned()))
+        }
+        _ => Err(ProtocolError::InvalidRequest(
+            "invalid Responses tool_choice".to_owned(),
+        )),
+    }
+}
+
+fn parse_responses_text_format(raw_text: Option<&Value>) -> Result<OutputFormat, ProtocolError> {
+    let Some(format) = raw_text.and_then(|t| t.get("format")) else {
+        return Ok(OutputFormat::Text);
+    };
+    let kind = format.get("type").and_then(Value::as_str).unwrap_or("text");
+    match kind {
+        "text" => Ok(OutputFormat::Text),
+        "json_object" => Ok(OutputFormat::JsonObject),
+        "json_schema" => {
+            let name = format
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("response")
+                .to_owned();
+            let schema = format.get("schema").cloned().ok_or_else(|| {
+                ProtocolError::InvalidRequest("text.format json_schema requires schema".to_owned())
+            })?;
+            let strict = format
+                .get("strict")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Ok(OutputFormat::JsonSchema {
+                name,
+                schema,
+                strict,
+            })
+        }
+        other => Err(ProtocolError::InvalidRequest(format!(
+            "unsupported Responses text.format type '{other}'"
+        ))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_responses_non_streaming(
+    id: &str,
+    model: &str,
+    created_at: u64,
+    text: String,
+    tool_calls: Vec<ToolCall>,
+    sealed_signatures: &[String],
+    usage: Usage,
+    stop_reason: StopReason,
+) -> Value {
+    let mut output = Vec::new();
+    for (idx, handle) in sealed_signatures.iter().enumerate() {
+        output.push(json!({
+            "id": format!("rs_{idx}_{id}"),
+            "type": "reasoning",
+            "summary": [],
+            "encrypted_content": handle,
+            "status": "completed",
+        }));
+    }
+    if !text.is_empty() || tool_calls.is_empty() {
+        output.push(json!({
+            "id": format!("msg_{id}"),
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{
+                "type": "output_text",
+                "text": text,
+                "annotations": [],
+            }],
+        }));
+    }
+    for call in tool_calls {
+        let args = serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_owned());
+        output.push(json!({
+            "id": format!("fc_{}", call.id),
+            "type": "function_call",
+            "status": "completed",
+            "call_id": call.id,
+            "name": call.name,
+            "arguments": args,
+        }));
+    }
+
+    let status = match stop_reason {
+        StopReason::MaxTokens => "incomplete",
+        _ => "completed",
+    };
+
+    json!({
+        "id": id,
+        "object": "response",
+        "created_at": created_at,
+        "status": status,
+        "model": model,
+        "output": output,
+        "output_text": text,
+        "usage": {
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "total_tokens": usage.input_tokens.saturating_add(usage.output_tokens),
+        }
+    })
+}
+
+/// SSE encoder for OpenAI `/v1/responses` (`event: response.*` framing).
+pub struct OpenAiResponsesStreamEncoder {
+    id: String,
+    model: String,
+    created_at: u64,
+    text_buf: String,
+    message_item_opened: bool,
+    active_calls: Vec<(String, String, String)>,
+    usage: Usage,
+    finished: bool,
+}
+
+impl OpenAiResponsesStreamEncoder {
+    pub fn new(id: String, model: String, created_at: u64) -> Self {
+        Self {
+            id,
+            model,
+            created_at,
+            text_buf: String::new(),
+            message_item_opened: false,
+            active_calls: Vec::new(),
+            usage: Usage::default(),
+            finished: false,
+        }
+    }
+}
+
+impl SseEncoder for OpenAiResponsesStreamEncoder {
+    fn start_frames(&mut self) -> Vec<String> {
+        vec![format_sse_event(
+            "response.created",
+            &json!({
+                "type": "response.created",
+                "response": {
+                    "id": self.id,
+                    "object": "response",
+                    "created_at": self.created_at,
+                    "status": "in_progress",
+                    "model": self.model,
+                    "output": [],
+                }
+            }),
+        )]
+    }
+
+    fn encode_frame(
+        &mut self,
+        event: CanonicalEvent,
+    ) -> Result<Vec<String>, StreamTransitionError> {
+        if self.finished {
+            return Ok(Vec::new());
+        }
+        let mut frames = Vec::new();
+        match event {
+            CanonicalEvent::TextDelta(delta) => {
+                if !self.message_item_opened {
+                    self.message_item_opened = true;
+                    frames.push(format_sse_event(
+                        "response.output_item.added",
+                        &json!({
+                            "type": "response.output_item.added",
+                            "output_index": 0,
+                            "item": {
+                                "id": format!("msg_{}", self.id),
+                                "type": "message",
+                                "status": "in_progress",
+                                "role": "assistant",
+                                "content": [],
+                            }
+                        }),
+                    ));
+                    frames.push(format_sse_event(
+                        "response.content_part.added",
+                        &json!({
+                            "type": "response.content_part.added",
+                            "item_id": format!("msg_{}", self.id),
+                            "output_index": 0,
+                            "content_index": 0,
+                            "part": { "type": "output_text", "text": "", "annotations": [] }
+                        }),
+                    ));
+                }
+                self.text_buf.push_str(&delta);
+                frames.push(format_sse_event(
+                    "response.output_text.delta",
+                    &json!({
+                        "type": "response.output_text.delta",
+                        "item_id": format!("msg_{}", self.id),
+                        "output_index": 0,
+                        "content_index": 0,
+                        "delta": delta,
+                    }),
+                ));
+            }
+            CanonicalEvent::ReasoningSignature(_) => {}
+            CanonicalEvent::ToolCallStart { index, id, name } => {
+                while self.active_calls.len() <= index {
+                    self.active_calls
+                        .push((String::new(), String::new(), String::new()));
+                }
+                self.active_calls[index] = (id.clone(), name.clone(), String::new());
+                let out_idx = usize::from(self.message_item_opened) + index;
+                frames.push(format_sse_event(
+                    "response.output_item.added",
+                    &json!({
+                        "type": "response.output_item.added",
+                        "output_index": out_idx,
+                        "item": {
+                            "id": format!("fc_{id}"),
+                            "type": "function_call",
+                            "status": "in_progress",
+                            "call_id": id,
+                            "name": name,
+                            "arguments": "",
+                        }
+                    }),
+                ));
+            }
+            CanonicalEvent::ToolCallDelta {
+                index,
+                arguments_json,
+            } => {
+                if let Some((call_id, _, buf)) = self.active_calls.get_mut(index) {
+                    buf.push_str(&arguments_json);
+                    let out_idx = usize::from(self.message_item_opened) + index;
+                    frames.push(format_sse_event(
+                        "response.function_call_arguments.delta",
+                        &json!({
+                            "type": "response.function_call_arguments.delta",
+                            "item_id": format!("fc_{call_id}"),
+                            "output_index": out_idx,
+                            "delta": arguments_json,
+                        }),
+                    ));
+                }
+            }
+            CanonicalEvent::ToolCallEnd { index } => {
+                if let Some((call_id, name, args)) = self.active_calls.get(index) {
+                    let out_idx = usize::from(self.message_item_opened) + index;
+                    frames.push(format_sse_event(
+                        "response.function_call_arguments.done",
+                        &json!({
+                            "type": "response.function_call_arguments.done",
+                            "item_id": format!("fc_{call_id}"),
+                            "output_index": out_idx,
+                            "arguments": args,
+                        }),
+                    ));
+                    frames.push(format_sse_event(
+                        "response.output_item.done",
+                        &json!({
+                            "type": "response.output_item.done",
+                            "output_index": out_idx,
+                            "item": {
+                                "id": format!("fc_{call_id}"),
+                                "type": "function_call",
+                                "status": "completed",
+                                "call_id": call_id,
+                                "name": name,
+                                "arguments": args,
+                            }
+                        }),
+                    ));
+                }
+            }
+            CanonicalEvent::Usage(u) => {
+                self.usage = u;
+            }
+            CanonicalEvent::Done { stop_reason } => {
+                frames.extend(self.build_completion_frames(stop_reason));
+            }
+        }
+        Ok(frames)
+    }
+
+    fn error_frames(&mut self, message: &str) -> Vec<String> {
+        self.finished = true;
+        vec![format_sse_event(
+            "response.failed",
+            &json!({
+                "type": "response.failed",
+                "response": {
+                    "id": self.id,
+                    "object": "response",
+                    "status": "failed",
+                    "error": { "message": message },
+                }
+            }),
+        )]
+    }
+
+    fn finish_frames(&mut self) -> Vec<String> {
+        if self.finished {
+            return Vec::new();
+        }
+        self.build_completion_frames(StopReason::EndTurn)
+    }
+}
+
+impl OpenAiResponsesStreamEncoder {
+    fn build_completion_frames(&mut self, stop_reason: StopReason) -> Vec<String> {
+        self.finished = true;
+        let mut frames = Vec::new();
+        if self.message_item_opened {
+            frames.push(format_sse_event(
+                "response.output_text.done",
+                &json!({
+                    "type": "response.output_text.done",
+                    "item_id": format!("msg_{}", self.id),
+                    "output_index": 0,
+                    "content_index": 0,
+                    "text": self.text_buf,
+                }),
+            ));
+            frames.push(format_sse_event(
+                "response.output_item.done",
+                &json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": {
+                        "id": format!("msg_{}", self.id),
+                        "type": "message",
+                        "status": "completed",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "output_text",
+                            "text": self.text_buf,
+                            "annotations": [],
+                        }],
+                    }
+                }),
+            ));
+        }
+        let tool_calls: Vec<ToolCall> = self
+            .active_calls
+            .iter()
+            .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
+            .map(|(id, name, args)| ToolCall {
+                id: id.clone(),
+                name: name.clone(),
+                arguments: serde_json::from_str(args).unwrap_or_else(|_| Value::Object(Map::new())),
+            })
+            .collect();
+        let response_obj = encode_responses_non_streaming(
+            &self.id,
+            &self.model,
+            self.created_at,
+            self.text_buf.clone(),
+            tool_calls,
+            &[],
+            self.usage,
+            stop_reason,
+        );
+        frames.push(format_sse_event(
+            "response.completed",
+            &json!({
+                "type": "response.completed",
+                "response": response_obj,
+            }),
+        ));
+        frames
+    }
+}

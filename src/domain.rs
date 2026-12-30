@@ -48,7 +48,9 @@ impl fmt::Display for BackendId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProviderProtocol {
     OpenAiChat,
+    OpenAiResponses,
     AnthropicMessages,
+    GeminiGenerate,
 }
 
 /// Allowlisted upstream AI API hosts eligible for selective MITM interception.
@@ -188,12 +190,29 @@ pub enum OutputFormat {
     },
 }
 
+/// Opaque provider reasoning signature preserved across multi-turn conversations (WIRE-03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningSignatureKind {
+    AnthropicSignatureDelta,
+    AnthropicRedactedThinking,
+    GeminiThoughtSignature,
+    OpenAiEncryptedReasoning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReasoningSignature {
+    pub kind: ReasoningSignatureKind,
+    pub data: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalMessage {
     pub role: CanonicalRole,
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
     pub tool_result: Option<ToolResult>,
+    pub reasoning_signatures: Vec<ReasoningSignature>,
 }
 
 impl CanonicalMessage {
@@ -203,6 +222,7 @@ impl CanonicalMessage {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_result: None,
+            reasoning_signatures: Vec::new(),
         }
     }
 }
@@ -251,6 +271,7 @@ pub enum StopReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanonicalEvent {
     TextDelta(String),
+    ReasoningSignature(ReasoningSignature),
     ToolCallStart {
         index: usize,
         id: String,

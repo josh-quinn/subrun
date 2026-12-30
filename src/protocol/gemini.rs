@@ -1,0 +1,545 @@
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::domain::{
+    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat,
+    ReasoningSignature, ReasoningSignatureKind, StopReason, StreamTransitionError, ToolCall,
+    ToolChoice, ToolDefinition, ToolResult, Usage,
+};
+use crate::protocol::ProtocolError;
+use crate::protocol::reasoning_vault::ReasoningVault;
+use crate::protocol::sse::{SseEncoder, format_sse_data};
+
+/// Parsed Gemini model + streaming mode from `/v1beta/models/{model}:{action}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeminiActionRoute {
+    pub model: String,
+    pub stream: bool,
+}
+
+/// Parses `{model}:generateContent` or `{model}:streamGenerateContent`.
+pub fn parse_gemini_model_action(raw: &str) -> Result<GeminiActionRoute, ProtocolError> {
+    let trimmed = raw.trim().trim_start_matches('/');
+    let (model, action) = trimmed.rsplit_once(':').ok_or_else(|| {
+        ProtocolError::InvalidRequest(format!(
+            "invalid Gemini model action '{raw}' (expected {{model}}:generateContent or :streamGenerateContent)"
+        ))
+    })?;
+    if model.trim().is_empty() {
+        return Err(ProtocolError::InvalidRequest(
+            "Gemini model name must not be empty".to_owned(),
+        ));
+    }
+    let stream = match action {
+        "generateContent" => false,
+        "streamGenerateContent" => true,
+        other => {
+            return Err(ProtocolError::InvalidRequest(format!(
+                "unsupported Gemini action ':{other}'"
+            )));
+        }
+    };
+    Ok(GeminiActionRoute {
+        model: model.to_owned(),
+        stream,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGeminiRequest {
+    #[serde(default)]
+    contents: Vec<Value>,
+    #[serde(default, alias = "system_instruction")]
+    system_instruction: Option<Value>,
+    #[serde(default)]
+    tools: Option<Vec<Value>>,
+    #[serde(default, alias = "tool_config")]
+    tool_config: Option<Value>,
+    #[serde(default, alias = "generation_config")]
+    generation_config: Option<Value>,
+}
+
+/// Parses a Google Gemini `generateContent` / `streamGenerateContent` JSON request into [`CanonicalRequest`].
+pub fn parse_gemini_request(
+    model: &str,
+    stream: bool,
+    body: &[u8],
+    vault: &ReasoningVault,
+) -> Result<CanonicalRequest, ProtocolError> {
+    let raw: RawGeminiRequest = serde_json::from_slice(body)?;
+    if raw.contents.is_empty() {
+        return Err(ProtocolError::InvalidRequest(
+            "Gemini contents array must not be empty".to_owned(),
+        ));
+    }
+
+    let system = extract_gemini_system(raw.system_instruction.as_ref());
+    let tools = parse_gemini_tools(raw.tools)?;
+    let tool_choice = parse_gemini_tool_choice(raw.tool_config.as_ref(), &tools)?;
+    let (max_tokens, output_format) =
+        parse_gemini_generation_config(raw.generation_config.as_ref())?;
+
+    let mut messages = Vec::new();
+    let mut call_counter = 0usize;
+    for content in &raw.contents {
+        let Some(obj) = content.as_object() else {
+            return Err(ProtocolError::InvalidRequest(
+                "Gemini contents entries must be objects".to_owned(),
+            ));
+        };
+        let role_raw = obj.get("role").and_then(Value::as_str).unwrap_or("user");
+        let role = match role_raw {
+            "user" => CanonicalRole::User,
+            "model" | "assistant" => CanonicalRole::Assistant,
+            other => {
+                return Err(ProtocolError::InvalidRequest(format!(
+                    "unsupported Gemini content role '{other}'"
+                )));
+            }
+        };
+        let parts = obj.get("parts").and_then(Value::as_array).ok_or_else(|| {
+            ProtocolError::InvalidRequest("Gemini content entry requires parts array".to_owned())
+        })?;
+
+        let mut text_parts = Vec::new();
+        let mut tool_calls = Vec::new();
+        let mut tool_results = Vec::new();
+        let mut signatures = Vec::new();
+
+        for part in parts {
+            if let Some(t) = part.get("text").and_then(Value::as_str) {
+                text_parts.push(t.to_owned());
+            }
+            if let Some(sig_raw) = part
+                .get("thoughtSignature")
+                .or_else(|| part.get("thought_signature"))
+                .and_then(Value::as_str)
+            {
+                let sig = vault.unseal(sig_raw).unwrap_or(ReasoningSignature {
+                    kind: ReasoningSignatureKind::GeminiThoughtSignature,
+                    data: sig_raw.to_owned(),
+                });
+                signatures.push(sig);
+            }
+            if let Some(fc) = part
+                .get("functionCall")
+                .or_else(|| part.get("function_call"))
+                .and_then(Value::as_object)
+            {
+                let name = fc
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        ProtocolError::InvalidRequest(
+                            "Gemini functionCall requires non-empty name".to_owned(),
+                        )
+                    })?;
+                let id = fc
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        call_counter += 1;
+                        format!("gemini_call_{call_counter}_{name}")
+                    });
+                let arguments = fc
+                    .get("args")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(Map::new()));
+                tool_calls.push(ToolCall {
+                    id,
+                    name: name.to_owned(),
+                    arguments,
+                });
+            }
+            if let Some(fr) = part
+                .get("functionResponse")
+                .or_else(|| part.get("function_response"))
+                .and_then(Value::as_object)
+            {
+                let name = fr.get("name").and_then(Value::as_str).unwrap_or("function");
+                let call_id = fr
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| name.to_owned());
+                let resp_val = fr.get("response").cloned().unwrap_or(Value::Null);
+                let content_str = match resp_val {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                tool_results.push(ToolResult {
+                    tool_call_id: call_id,
+                    content: content_str,
+                    is_error: false,
+                });
+            }
+        }
+
+        if !tool_results.is_empty() {
+            for tr in tool_results {
+                messages.push(CanonicalMessage {
+                    role: CanonicalRole::Tool,
+                    content: String::new(),
+                    tool_calls: Vec::new(),
+                    tool_result: Some(tr),
+                    reasoning_signatures: Vec::new(),
+                });
+            }
+            if !text_parts.is_empty() {
+                messages.push(CanonicalMessage::text(role, text_parts.join("\n")));
+            }
+        } else {
+            messages.push(CanonicalMessage {
+                role,
+                content: text_parts.join(""),
+                tool_calls,
+                tool_result: None,
+                reasoning_signatures: signatures,
+            });
+        }
+    }
+
+    Ok(CanonicalRequest {
+        model: model.to_owned(),
+        system,
+        messages,
+        stream,
+        max_tokens,
+        tools,
+        tool_choice,
+        output_format,
+    })
+}
+
+fn extract_gemini_system(raw: Option<&Value>) -> Option<String> {
+    let val = raw?;
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    let parts = val.get("parts")?.as_array()?;
+    let joined: Vec<&str> = parts
+        .iter()
+        .filter_map(|p| p.get("text").and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined.join("\n"))
+    }
+}
+
+fn parse_gemini_tools(raw: Option<Vec<Value>>) -> Result<Vec<ToolDefinition>, ProtocolError> {
+    let Some(items) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(decls) = item
+            .get("functionDeclarations")
+            .or_else(|| item.get("function_declarations"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for decl in decls {
+            let name = decl
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ProtocolError::InvalidRequest(
+                        "Gemini functionDeclaration requires non-empty name".to_owned(),
+                    )
+                })?;
+            let description = decl
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let input_schema = decl
+                .get("parameters")
+                .cloned()
+                .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+            out.push(ToolDefinition {
+                name: name.to_owned(),
+                description,
+                input_schema,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn parse_gemini_tool_choice(
+    raw: Option<&Value>,
+    tools: &[ToolDefinition],
+) -> Result<ToolChoice, ProtocolError> {
+    let Some(cfg) = raw.and_then(|v| {
+        v.get("functionCallingConfig")
+            .or_else(|| v.get("function_calling_config"))
+    }) else {
+        return Ok(ToolChoice::Auto);
+    };
+    let mode = cfg.get("mode").and_then(Value::as_str).unwrap_or("AUTO");
+    match mode.to_ascii_uppercase().as_str() {
+        "AUTO" => Ok(ToolChoice::Auto),
+        "NONE" => Ok(ToolChoice::None),
+        "ANY" => {
+            if let Some(allowed) = cfg
+                .get("allowedFunctionNames")
+                .or_else(|| cfg.get("allowed_function_names"))
+                .and_then(Value::as_array)
+                && allowed.len() == 1
+                && let Some(name) = allowed[0].as_str()
+            {
+                if !tools.iter().any(|t| t.name == name) {
+                    return Err(ProtocolError::InvalidRequest(format!(
+                        "Gemini allowedFunctionNames references unknown tool '{name}'"
+                    )));
+                }
+                return Ok(ToolChoice::Tool(name.to_owned()));
+            }
+            if tools.is_empty() {
+                return Err(ProtocolError::InvalidRequest(
+                    "Gemini functionCallingConfig mode ANY requires at least one tool".to_owned(),
+                ));
+            }
+            Ok(ToolChoice::Required)
+        }
+        other => Err(ProtocolError::InvalidRequest(format!(
+            "unsupported Gemini functionCallingConfig mode '{other}'"
+        ))),
+    }
+}
+
+fn parse_gemini_generation_config(
+    raw: Option<&Value>,
+) -> Result<(Option<u32>, OutputFormat), ProtocolError> {
+    let Some(cfg) = raw else {
+        return Ok((None, OutputFormat::Text));
+    };
+    let max_tokens = cfg
+        .get("maxOutputTokens")
+        .or_else(|| cfg.get("max_output_tokens"))
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let mime = cfg
+        .get("responseMimeType")
+        .or_else(|| cfg.get("response_mime_type"))
+        .and_then(Value::as_str);
+    let schema = cfg
+        .get("responseSchema")
+        .or_else(|| cfg.get("response_schema"))
+        .cloned();
+
+    let output_format = if let Some(schema_val) = schema {
+        OutputFormat::JsonSchema {
+            name: "gemini_response".to_owned(),
+            schema: schema_val,
+            strict: true,
+        }
+    } else if mime == Some("application/json") {
+        OutputFormat::JsonObject
+    } else {
+        OutputFormat::Text
+    };
+    Ok((max_tokens, output_format))
+}
+
+pub fn encode_gemini_non_streaming(
+    model: &str,
+    text: String,
+    tool_calls: Vec<ToolCall>,
+    sealed_signatures: &[String],
+    usage: Usage,
+    stop_reason: StopReason,
+) -> Value {
+    let mut parts = Vec::new();
+    if !text.is_empty() || (tool_calls.is_empty() && sealed_signatures.is_empty()) {
+        let mut p = json!({ "text": text });
+        if let Some(sig) = sealed_signatures.first()
+            && let Some(obj) = p.as_object_mut()
+        {
+            obj.insert("thoughtSignature".to_owned(), Value::String(sig.clone()));
+        }
+        parts.push(p);
+    }
+    for (idx, call) in tool_calls.into_iter().enumerate() {
+        let mut p = json!({
+            "functionCall": {
+                "name": call.name,
+                "args": call.arguments,
+            }
+        });
+        if idx == 0
+            && text.is_empty()
+            && let Some(sig) = sealed_signatures.first()
+            && let Some(obj) = p.as_object_mut()
+        {
+            obj.insert("thoughtSignature".to_owned(), Value::String(sig.clone()));
+        }
+        parts.push(p);
+    }
+
+    let finish_reason = match stop_reason {
+        StopReason::MaxTokens => "MAX_TOKENS",
+        _ => "STOP",
+    };
+
+    json!({
+        "candidates": [{
+            "content": {
+                "role": "model",
+                "parts": parts,
+            },
+            "finishReason": finish_reason,
+            "index": 0,
+        }],
+        "usageMetadata": {
+            "promptTokenCount": usage.input_tokens,
+            "candidatesTokenCount": usage.output_tokens,
+            "totalTokenCount": usage.input_tokens.saturating_add(usage.output_tokens),
+        },
+        "modelVersion": model,
+    })
+}
+
+/// SSE encoder for Google Gemini `:streamGenerateContent?alt=sse`.
+pub struct GeminiStreamEncoder {
+    model: String,
+    pending_calls: Vec<(String, String)>,
+    usage: Usage,
+    finished: bool,
+}
+
+impl GeminiStreamEncoder {
+    pub fn new(model: String) -> Self {
+        Self {
+            model,
+            pending_calls: Vec::new(),
+            usage: Usage::default(),
+            finished: false,
+        }
+    }
+}
+
+impl SseEncoder for GeminiStreamEncoder {
+    fn start_frames(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn encode_frame(
+        &mut self,
+        event: CanonicalEvent,
+    ) -> Result<Vec<String>, StreamTransitionError> {
+        if self.finished {
+            return Ok(Vec::new());
+        }
+        match event {
+            CanonicalEvent::TextDelta(delta) => Ok(vec![format_sse_data(&json!({
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [{ "text": delta }],
+                    },
+                    "index": 0,
+                }],
+                "modelVersion": self.model,
+            }))]),
+            CanonicalEvent::ReasoningSignature(_) => Ok(Vec::new()),
+            CanonicalEvent::ToolCallStart { index, name, .. } => {
+                while self.pending_calls.len() <= index {
+                    self.pending_calls.push((String::new(), String::new()));
+                }
+                self.pending_calls[index] = (name, String::new());
+                Ok(Vec::new())
+            }
+            CanonicalEvent::ToolCallDelta {
+                index,
+                arguments_json,
+            } => {
+                if let Some((_, buf)) = self.pending_calls.get_mut(index) {
+                    buf.push_str(&arguments_json);
+                }
+                Ok(Vec::new())
+            }
+            CanonicalEvent::ToolCallEnd { index } => {
+                if let Some((name, raw_args)) = self.pending_calls.get(index) {
+                    let args: Value = serde_json::from_str(raw_args)
+                        .unwrap_or_else(|_| Value::Object(Map::new()));
+                    return Ok(vec![format_sse_data(&json!({
+                        "candidates": [{
+                            "content": {
+                                "role": "model",
+                                "parts": [{
+                                    "functionCall": {
+                                        "name": name,
+                                        "args": args,
+                                    }
+                                }],
+                            },
+                            "index": 0,
+                        }],
+                        "modelVersion": self.model,
+                    }))]);
+                }
+                Ok(Vec::new())
+            }
+            CanonicalEvent::Usage(u) => {
+                self.usage = u;
+                Ok(Vec::new())
+            }
+            CanonicalEvent::Done { stop_reason } => {
+                self.finished = true;
+                let finish_reason = match stop_reason {
+                    StopReason::MaxTokens => "MAX_TOKENS",
+                    _ => "STOP",
+                };
+                Ok(vec![format_sse_data(&json!({
+                    "candidates": [{
+                        "content": { "role": "model", "parts": [] },
+                        "finishReason": finish_reason,
+                        "index": 0,
+                    }],
+                    "usageMetadata": {
+                        "promptTokenCount": self.usage.input_tokens,
+                        "candidatesTokenCount": self.usage.output_tokens,
+                        "totalTokenCount": self.usage.input_tokens.saturating_add(self.usage.output_tokens),
+                    },
+                    "modelVersion": self.model,
+                }))])
+            }
+        }
+    }
+
+    fn error_frames(&mut self, message: &str) -> Vec<String> {
+        self.finished = true;
+        vec![format_sse_data(&json!({
+            "error": {
+                "code": 502,
+                "message": message,
+                "status": "INTERNAL",
+            }
+        }))]
+    }
+
+    fn finish_frames(&mut self) -> Vec<String> {
+        if self.finished {
+            return Vec::new();
+        }
+        self.finished = true;
+        vec![format_sse_data(&json!({
+            "candidates": [{
+                "content": { "role": "model", "parts": [] },
+                "finishReason": "STOP",
+                "index": 0,
+            }],
+            "modelVersion": self.model,
+        }))]
+    }
+}

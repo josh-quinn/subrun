@@ -340,6 +340,7 @@ mod tests {
             content: "Compute 17 + 25".to_owned(),
             tool_calls: vec![],
             tool_result: None,
+            reasoning_signatures: vec![],
         }];
         if has_tool_result {
             messages.push(CanonicalMessage {
@@ -351,6 +352,7 @@ mod tests {
                     content: "42".to_owned(),
                     is_error: false,
                 }),
+                reasoning_signatures: vec![],
             });
         }
         CanonicalRequest {
