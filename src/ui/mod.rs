@@ -32,6 +32,8 @@ use crate::proxy::diagnostics::TlsDiagnostics;
 use crate::telemetry::TelemetryHub;
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
+const DASHBOARD_CSS: &str = include_str!("app.css");
+const DASHBOARD_JS: &str = include_str!("app.js");
 const MAX_UI_BODY_BYTES: usize = 256 * 1024;
 const PING_TIMEOUT_SECS: u64 = 4;
 
@@ -129,6 +131,8 @@ pub fn build_ui_router(state: UiState) -> Router {
 
     Router::new()
         .route("/", get(handle_dashboard_html))
+        .route("/assets/app.css", get(handle_dashboard_css))
+        .route("/assets/app.js", get(handle_dashboard_js))
         .merge(api)
         .layer(middleware::from_fn(apply_security_headers))
         .layer(DefaultBodyLimit::max(MAX_UI_BODY_BYTES))
@@ -141,7 +145,7 @@ async fn apply_security_headers(req: Request, next: Next) -> Response {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
         ),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -222,6 +226,25 @@ async fn require_ui_auth_and_csrf(
 
 async fn handle_dashboard_html() -> Html<&'static str> {
     Html(DASHBOARD_HTML)
+}
+
+async fn handle_dashboard_css() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        DASHBOARD_CSS,
+    )
+        .into_response()
+}
+
+async fn handle_dashboard_js() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        DASHBOARD_JS,
+    )
+        .into_response()
 }
 
 async fn handle_ui_state(State(state): State<UiState>) -> Json<Value> {
