@@ -54,6 +54,15 @@ function sendError(res, status, message, type, extraHeaders) {
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
+    const contentLength = Number(req.headers["content-length"]);
+    if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+      const err = new Error("Request body exceeds 16 MiB limit");
+      err.statusCode = 413;
+      err.errorType = "invalid_request_error";
+      reject(err);
+      return;
+    }
+
     const chunks = [];
     let total = 0;
     let settled = false;
