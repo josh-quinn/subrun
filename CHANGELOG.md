@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-30
+
+### Changed
+- **Exact Stitch Control-Plane UI Parity (All 5 Views):** Ported all five Google Stitch screens directly into `src/ui/{dashboard.html,app.css,app.js}` while keeping strict air-gapped CSP (`default-src 'self'; script-src 'self'; style-src 'self'`), Bearer-only SSE, and WCAG 2.2 AA contrast across Dark and Light themes:
+  - **Live Traffic & Inspector:** Single-row inline telemetry bar + backend health pills, `256px` left rail, `56px` topbar with inline SVG icons, full-bleed 7-column Request Stream table, and persistent Inspector with dual-tone teal+amber `Token Split` bar.
+  - **Pool & Quotas:** 2-column inset backend cards, tinted status chips, stacked 5h/7d quota meters, per-card probe/role footer, and flush bottom failover policy & live health bar.
+  - **TLS Diagnostics:** 65/35 split with interactive category filter chips, embedded `#0D1117` remediation command box + `Copy Fix`, and right-hand `CA Trust & Interception` panel.
+  - **Config & Aliases:** Mono path chip, icon-paired `Reload` / `Validate & Save` CTAs, dark inset fieldsets, `+ Add Alias`, and atomic-save footer notice.
+  - **Hybrid Pre-Routing:** 65/35 split with 3-step horizontal routing pipeline, 2×4 specification grid, and right-hand `Pre-Route Policy & Guardrails` panel.
+
+### Fixed
+- **macOS Loopback 413 Test Determinism:** Fixed `extensions/subrun-lm-bridge/test/server.test.mjs` to write `MAX_BODY_BYTES + 1 byte` instead of 17 full 1 MiB chunks, eliminating intermittent macOS TCP `RST` + swallowed `ECONNRESET` 15s test timeouts.
+
 ## [2.0.0] - 2026-12-30
 
 ### Added
