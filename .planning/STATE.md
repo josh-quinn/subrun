@@ -1,15 +1,15 @@
 ---
 gsd_state_version: "1.0"
 milestone: v2.0
-status: planning
-last_updated: "2026-12-30T02:58:03.139Z"
+status: complete
+last_updated: "2026-12-30T03:45:00.000Z"
 last_activity: 2026-12-30
 progress:
-  total_phases: 0
-  completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
-  percent: 0
+  total_phases: 4
+  completed_phases: 4
+  total_plans: 4
+  completed_plans: 4
+  percent: 100
 milestone_name: Control Plane UI, Next-Gen Protocols & Advanced Interception
 ---
 
@@ -20,14 +20,14 @@ milestone_name: Control Plane UI, Next-Gen Protocols & Advanced Interception
 See: .planning/PROJECT.md (updated 2026-12-30)
 
 **Core value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
-**Current focus:** Milestone v1.0 MVP shipped & archived — ready to start v2 (`/gsd-new-milestone`)
+**Current focus:** Milestone v2.0 (Phases 5–8) complete on `main` — ready for operator review and optional `v2.0.0` release tag
 
 ## Current Position
 
-Phase: Not started (defining requirements)
-Plan: —
-Status: Defining requirements
-Last activity: 2026-12-30 — Milestone v2.0 started
+Phase: 8 of 8 (v2.0 Phases 5–8 complete)
+Plan: 4/4
+Status: Milestone v2.0 Complete
+Last activity: 2026-12-30 — Phase 8 (Rootless Linux & macOS Tier 5) merged
 
 
 ## Performance Metrics
@@ -68,10 +68,10 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-12-30 01:02
-Stopped at: Milestone v1.0 MVP shipped and archived (`v1.0.0`; `111` Rust + `8` Node tests; Phases 1–3 `passed`, Phase 4 bare-metal Qubes deferred)
+Last session: 2026-12-30 03:45
+Stopped at: Milestone v2.0 complete across Phases 5–8 (all 11 v2.0 REQ-IDs shipped, zero `unsafe`, `make check` green)
 Resume file: None
 
 ## Operator Next Steps
 
-- Start the next milestone with `/gsd-new-milestone`
+- Launch `subrun serve --pool claude,copilot,agy --ui 127.0.0.1:8789` to inspect the live Control Plane UI, or bump `Cargo.toml` and tag `v2.0.0` when ready to cut a GitHub Release.

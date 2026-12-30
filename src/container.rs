@@ -112,6 +112,7 @@ pub struct ContainerOptions {
     pub vscode_lm_token: Option<String>,
     pub sidecar_image: String,
     pub bind_host: String,
+    pub rootless: bool,
     pub docker_args: Vec<String>,
 }
 
@@ -426,7 +427,6 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
         diagnostics,
     ));
 
-    let sidecar_name = generate_sidecar_name();
     let generated_target_name = generate_target_name();
     let guard_target_name = if has_docker_name_flag(&opts.docker_args) {
         None
@@ -434,39 +434,63 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
         Some(generated_target_name.clone())
     };
 
-    let sidecar_args =
-        build_sidecar_docker_args(&sidecar_name, &opts.sidecar_image, transparent_port);
-    let sidecar_out = Command::new("docker").args(&sidecar_args).output().await?;
-    if !sidecar_out.status.success() {
-        let stderr = String::from_utf8_lossy(&sidecar_out.stderr);
-        let _ = shutdown_tx.send(true);
-        return Err(ContainerError::SidecarStart(stderr.trim().to_owned()));
-    }
+    let (target_args, mut sidecar_opt) = if opts.rootless {
+        let args = crate::rootless::build_rootless_container_docker_args(
+            &generated_target_name,
+            &bundle,
+            http_port,
+            mitm_port,
+            &opts.docker_args,
+            home_dir.as_deref(),
+        )
+        .map_err(|err| ContainerError::SidecarStart(err.to_string()))?;
+        info!(
+            backend = %primary_backend,
+            tool_bridge = %opts.tool_bridge,
+            http_port,
+            mitm_port,
+            rootless = true,
+            "subrun container rootless mode ready (zero CAP_NET_ADMIN sidecar)"
+        );
+        (args, None)
+    } else {
+        let sidecar_name = generate_sidecar_name();
+        let sidecar_args =
+            build_sidecar_docker_args(&sidecar_name, &opts.sidecar_image, transparent_port);
+        let sidecar_out = Command::new("docker").args(&sidecar_args).output().await?;
+        if !sidecar_out.status.success() {
+            let stderr = String::from_utf8_lossy(&sidecar_out.stderr);
+            let _ = shutdown_tx.send(true);
+            return Err(ContainerError::SidecarStart(stderr.trim().to_owned()));
+        }
 
-    let mut sidecar = SidecarGuard::new(sidecar_name.clone(), guard_target_name);
-    if let Err(err) = wait_for_sidecar_ready(&sidecar_name).await {
-        sidecar.cleanup().await;
-        let _ = shutdown_tx.send(true);
-        return Err(err);
-    }
+        let mut sidecar = SidecarGuard::new(sidecar_name.clone(), guard_target_name.clone());
+        if let Err(err) = wait_for_sidecar_ready(&sidecar_name).await {
+            sidecar.cleanup().await;
+            let _ = shutdown_tx.send(true);
+            return Err(err);
+        }
 
-    info!(
-        backend = %primary_backend,
-        tool_bridge = %opts.tool_bridge,
-        sidecar = %sidecar_name,
-        http_port,
-        mitm_port,
-        transparent_port,
-        "subrun container proxy and netns sidecar ready"
-    );
+        info!(
+            backend = %primary_backend,
+            tool_bridge = %opts.tool_bridge,
+            sidecar = %sidecar_name,
+            http_port,
+            mitm_port,
+            transparent_port,
+            "subrun container proxy and netns sidecar ready"
+        );
 
-    let target_args = build_target_docker_args(
-        &sidecar_name,
-        &generated_target_name,
-        &bundle,
-        mitm_port,
-        &opts.docker_args,
-    );
+        let args = build_target_docker_args(
+            &sidecar_name,
+            &generated_target_name,
+            &bundle,
+            mitm_port,
+            &opts.docker_args,
+        );
+        (args, Some(sidecar))
+    };
+
     let mut child = Command::new("docker")
         .args(&target_args)
         .stdin(Stdio::inherit())
@@ -475,7 +499,16 @@ pub async fn run_container(opts: ContainerOptions) -> Result<i32, ContainerError
         .spawn()?;
 
     let exit_code = wait_for_target_or_signal(&mut child).await?;
-    sidecar.cleanup().await;
+    if let Some(sidecar) = sidecar_opt.as_mut() {
+        sidecar.cleanup().await;
+    } else if let Some(target_name) = guard_target_name {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &target_name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
 
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(3), async {

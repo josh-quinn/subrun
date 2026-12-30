@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -13,6 +14,10 @@ use subrun::config::parse_pool_arg;
 use subrun::container::{ContainerOptions, DEFAULT_SIDECAR_IMAGE, run_container};
 use subrun::domain::{BackendId, ToolBridgeMode};
 use subrun::launcher::{ExecOptions, ServeOptions, run_exec, run_serve};
+use subrun::macos_tier5::{
+    DEFAULT_PF_ANCHOR, DEFAULT_TRANSPARENT_PORT, PfAnchorConfig, PfIpv6Mode,
+    render_pf_anchor_rules, render_pf_flush_command, resolve_allowlisted_ai_ips,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -79,6 +84,9 @@ enum Commands {
         sidecar_image: String,
         #[arg(long, default_value = "0.0.0.0")]
         bind_host: String,
+        /// Run target directly with --cap-drop=ALL and zero CAP_NET_ADMIN sidecar (Tier 1+2).
+        #[arg(long)]
+        rootless: bool,
         #[arg(long)]
         verbose: bool,
         #[arg(required = true, last = true)]
@@ -150,6 +158,35 @@ enum Commands {
         #[arg(long)]
         verbose: bool,
     },
+    /// Generate or preview scoped macOS Tier 5 pf anchor rules for allowlisted AI hosts.
+    MacosPf {
+        /// macOS pf anchor name.
+        #[arg(long, default_value = DEFAULT_PF_ANCHOR)]
+        anchor: String,
+        /// Localhost port where `subrun serve --transparent-bind` listens.
+        #[arg(long, default_value_t = DEFAULT_TRANSPARENT_PORT)]
+        port: u16,
+        /// UID running `subrun serve` (excluded from pf redirection to prevent self-loops).
+        #[arg(long)]
+        exclude_uid: u32,
+        /// IPv6 handling for allowlisted AI host IPs.
+        #[arg(long, value_enum, default_value_t = PfIpv6Mode::Drop)]
+        ipv6_mode: PfIpv6Mode,
+        /// Explicit public IPv4 targets (overrides live DNS lookup for deterministic dry-runs).
+        #[arg(long = "ipv4")]
+        ipv4_targets: Vec<Ipv4Addr>,
+        /// Explicit public IPv6 targets (overrides live DNS lookup when --ipv4 is supplied).
+        #[arg(long = "ipv6")]
+        ipv6_targets: Vec<Ipv6Addr>,
+        /// Print the generated pf ruleset or flush command without mutating pf state.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the idempotent pfctl anchor flush command instead of redirect rules.
+        #[arg(long)]
+        flush: bool,
+        #[arg(long)]
+        verbose: bool,
+    },
 }
 
 #[tokio::main]
@@ -163,7 +200,8 @@ async fn main() -> ExitCode {
         | Commands::Container { verbose, .. }
         | Commands::Serve { verbose, .. }
         | Commands::BridgeStdio { verbose, .. }
-        | Commands::BridgeListen { verbose, .. } => *verbose,
+        | Commands::BridgeListen { verbose, .. }
+        | Commands::MacosPf { verbose, .. } => *verbose,
     };
     init_tracing(verbose);
 
@@ -206,6 +244,7 @@ async fn main() -> ExitCode {
             vscode_lm_token,
             sidecar_image,
             bind_host,
+            rootless,
             docker_args,
             ..
         } => match pool.as_deref().map(parse_pool_arg).transpose() {
@@ -218,6 +257,7 @@ async fn main() -> ExitCode {
                 vscode_lm_token,
                 sidecar_image,
                 bind_host,
+                rootless,
                 docker_args,
             })
             .await
@@ -301,6 +341,51 @@ async fn main() -> ExitCode {
                 .await
                 .map_err(|err| err.to_string()),
                 Err(err) => Err(err),
+            }
+        }
+        Commands::MacosPf {
+            anchor,
+            port,
+            exclude_uid,
+            ipv6_mode,
+            ipv4_targets,
+            ipv6_targets,
+            dry_run,
+            flush,
+            ..
+        } => {
+            if flush {
+                render_pf_flush_command(&anchor)
+                    .map(|cmd| {
+                        println!("{}", cmd.join(" "));
+                        0
+                    })
+                    .map_err(|err| err.to_string())
+            } else {
+                let (v4, v6) = if ipv4_targets.is_empty() {
+                    resolve_allowlisted_ai_ips().await
+                } else {
+                    (ipv4_targets, ipv6_targets)
+                };
+                let cfg = PfAnchorConfig {
+                    anchor_name: anchor,
+                    transparent_port: port,
+                    exclude_uid,
+                    ipv4_targets: v4,
+                    ipv6_targets: v6,
+                    ipv6_mode,
+                };
+                render_pf_anchor_rules(&cfg)
+                    .map(|rules| {
+                        print!("{rules}");
+                        if !dry_run {
+                            eprintln!(
+                                "# Review the rules above and apply with: sudo ./deploy/macos/subrun-pf-redirect.sh --port {port} --exclude-uid {exclude_uid}"
+                            );
+                        }
+                        0
+                    })
+                    .map_err(|err| err.to_string())
             }
         }
     };

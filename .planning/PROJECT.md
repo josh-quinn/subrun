@@ -31,20 +31,14 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 - ✓ JSON config & model aliasing (`--config`, `--pool`, loopback-only `vscode_lm.url`), session-sticky `fill-first` `PooledBackend` with rolling `5h`/`7d` `>= 90%` quota shedding & strict pre-stream failover (HTTP `429` + `Retry-After`), rolling SHA-256 prefix-hash warm delta sessions on both `AcpBackend` & persistent `ClaudeCliBackend` (`--input-format stream-json`), and zero-dep loopback VS Code extension (`extensions/subrun-lm-bridge/`) verified live inside VS Code + GitHub Copilot Chat (`SecretStorage` reload persistence, streaming text, 2-turn tool calling, `response_format`/`max_tokens`/`usage`) — v1.0 (Phase 3 `passed`)
 - ✓ Structured TLS pinning / `webpki-roots` diagnostics (`TlsDiagnostics`, `WARN` remediation + bounded `GET /healthz` counters), non-AI `CONNECT` MITM SSRF guard (`HTTP/1.1 403 Forbidden`), zero-crate boundary transports (`subrun bridge-stdio`, `subrun bridge-listen`, `subrun serve --unix-bind`), and fail-closed `deploy/qubes/` ProxyVM (IPv4 redirect + default IPv6 TCP/443 drop) + `qrexec` + multi-distro guest CA kit verified on macOS + OrbStack Kali/`netshoot` (`111` Rust + `8` Node tests, `0` clippy warnings, `0` unsafe) — v1.0 (Phase 4 shipped; bare-metal Xen Qubes hardware deferred)
 - ✓ Public GitHub repository (`josh-quinn/subrun`, Apache-2.0, `v1.0.0` signed/attested release + SPDX SBOM, OpenSSF Best Practices Passing `100%` + OSPS Baseline 1 `100%` + OSPS Baseline 2 `100%`, protected `main` with DCO + 7 required CI/security checks) — v1.0
+- ✓ **UI-01..UI-04**: Embedded single-binary loopback control-plane dashboard (`subrun serve --ui 127.0.0.1:<port>`) with metadata-only SSE inspector, live pool pin/drain/cooldown controls, `TlsDiagnostics` stream, atomic `config.json` editor, and backend health probes — v2.0 (Phase 5, PR #5)
+- ✓ **WIRE-01..WIRE-03**: OpenAI `/v1/responses` (`previous_response_id` state), Google Gemini `generateContent`/`streamGenerateContent`, and bounded cryptographic `ReasoningVault` — v2.0 (Phase 6, PR #6)
+- ✓ **WIRE-04, HYBR-01**: Bounded inline base64 multimodal forwarding (SSRF-safe), `codex-acp` & Google `gemini` CLI adapters, and loopback Ollama/LM Studio `HybridPreRouteBackend` — v2.0 (Phase 7, PR #7)
+- ✓ **INTC-02, INTC-01**: Rootless non-`CAP_NET_ADMIN` Linux interception (`subrun container --rootless` + `deploy/linux/rootless-netns.sh`) and native macOS Tier 5 transparent redirection (`subrun macos-pf`, `deploy/macos/subrun-pf-redirect.sh`, `SubrunTransparentProxyProvider.swift`) — v2.0 (Phase 8, PR #8)
 
 ### Active
 
-- [ ] **UI-01**: Embedded localhost web dashboard (`subrun serve --ui 127.0.0.1:<port>`) on a dedicated loopback control plane with live metadata-safe SSE request & tool-call inspector
-- [ ] **UI-02**: Pool & quota dashboard (`5h`/`7d` utilization bars, cooldown timers, sticky-session visibility, and live backend pin/drain/undrain/clear-cooldown controls)
-- [ ] **UI-03**: Live TLS diagnostics & troubleshooting panel streaming `TlsDiagnostics` alerts and one-click remediation snippets
-- [ ] **UI-04**: Validated `config.json` & model-alias editor (atomic write, loopback validation) + live backend health/ping tester
-- [ ] **WIRE-01**: OpenAI `/v1/responses` endpoint (streaming SSE & JSON, tools, structured output, bounded `previous_response_id` state)
-- [ ] **WIRE-02**: Google Gemini `/v1beta/models/{model}:generateContent` & `:streamGenerateContent` endpoints (text, SSE, function calling, JSON output)
-- [ ] **WIRE-03**: Bounded local cryptographic reasoning-signature vault (`signature_delta`, `redacted_thinking`, `thoughtSignature`)
-- [ ] **WIRE-04**: Multimodal/vision input forwarding (`image_url` data URIs & bounded attachments) + `codex-acp` and `gemini` CLI adapters
-- [ ] **HYBR-01**: Hybrid local-model pre-routing (loopback Ollama / LM Studio) with configurable heuristics and automatic subscription pool fallback
-- [ ] **INTC-02**: Rootless non-`CAP_NET_ADMIN` Linux netstack interception (`unshare -Urn` + `slirp4netns`/`gvisor-tap-vsock`/`graftcp`)
-- [ ] **INTC-01**: Native macOS Tier 5 transparent redirector (`pf` / `NETransparentProxyProvider` bridge for stubborn macOS host binaries)
+*(All v2.0 requirements validated — next milestone v3+ deferred items tracked in `.planning/REQUIREMENTS.md`.)*
 
 ### Out of Scope
 
@@ -73,8 +67,8 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 |----------|-----------|---------|
 | Rust single-crate hexagonal architecture (`Shape A`) | Exhaustive `enum` state machines (`StreamPhase`, `CanonicalEvent`), memory-safe MITM boundary (`tokio-rustls`), single static binary for macOS/Docker/Qubes | ✓ Good (v1.0 shipped, 111 Rust + 8 Node tests, 0 unsafe) |
 | Unified `axum::Router` for Tier 1 HTTP & Tier 2 decrypted `CONNECT` | Eliminates duplicate protocol handlers vs. separate `hudsucker` middleware | ✓ Good (also serves Tier 2b transparent SNI & `--unix-bind` + Electron CORS) |
-| Separate loopback-only `--ui` control plane (`127.0.0.1`) | Prevents untrusted containers/VMs talking to `0.0.0.0` proxy ports from mutating `config.json`, draining backends, or inspecting host telemetry | — Pending (Phase 5) |
-| Single-binary embedded web assets (`include_str!`) | Preserves single static binary deployment (`cargo install` / GitHub Release tarballs) with zero external frontend runtime | — Pending (Phase 5) |
+| Separate loopback-only `--ui` control plane (`127.0.0.1`) | Prevents untrusted containers/VMs talking to `0.0.0.0` proxy ports from mutating `config.json`, draining backends, or inspecting host telemetry | ✓ Good (Phase 5 shipped, PR #5) |
+| Single-binary embedded web assets (`include_str!`) | Preserves single static binary deployment (`cargo install` / GitHub Release tarballs) with zero external frontend runtime | ✓ Good (Phase 5 shipped, strict CSP, zero `unsafe`) |
 
 ## Evolution
 

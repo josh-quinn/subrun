@@ -21,7 +21,7 @@ node-test:
 	node --test --test-timeout=15000 extensions/subrun-lm-bridge/test/server.test.mjs
 
 shell-check:
-	shellcheck .githooks/* scripts/*.sh deploy/qubes/proxyvm-redirect.sh deploy/qubes/install-guest-ca.sh deploy/qubes/qubes-rpc/subrun.Proxy
+	shellcheck .githooks/* scripts/*.sh deploy/qubes/proxyvm-redirect.sh deploy/qubes/install-guest-ca.sh deploy/qubes/qubes-rpc/subrun.Proxy deploy/linux/rootless-netns.sh deploy/macos/subrun-pf-redirect.sh
 
 secrets:
 	gitleaks git --log-opts="--all" --redact --no-banner .
