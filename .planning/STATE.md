@@ -1,6 +1,11 @@
 ---
-gsd_state_version: '1.0'
+gsd_state_version: "1.0"
+milestone: v1.0
 status: completed
+stopped_at: Milestone v1.0 MVP shipped and archived (v1.0.0; 111 Rust + 8 Node tests; Phases 1-3 passed live; Phase 4 bare-metal Qubes deferred)
+last_updated: "2026-12-30T01:02:00.000Z"
+last_activity: 2026-12-30
+last_activity_desc: Milestone v1.0 completed and archived
 progress:
   total_phases: 4
   completed_phases: 4
@@ -13,19 +18,17 @@ progress:
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-29)
+See: .planning/PROJECT.md (updated 2026-12-30)
 
 **Core value:** Any unmodified API-key AI tool runs cleanly off the shelf against the user's existing local subscriptions while untrusted targets hold only a dummy API key and zero real credentials.
-**Current focus:** v1.0 Milestone COMPLETE (4/4 phases, 12/12 plans, 15/15 v1 requirements verified live)
+**Current focus:** Milestone v1.0 MVP shipped & archived — ready to start v2 (`/gsd-new-milestone`)
 
 ## Current Position
 
-Phase: 4 of 4 (Qubes OS ProxyVM & Detonation VM Boundary) — COMPLETE
-Plan: 3 of 3 in current phase complete (`04-01`, `04-02`, `04-03`)
-Status: Milestone v1.0 complete — ready for `/gsd-complete-milestone` or `/gsd-new-milestone` (v2)
-Last activity: 2026-12-29 — Closed Phase 4 (`04-01`..`04-03` complete; 107 Rust + 6 Node tests, 11/11 live `smoke_phase4.sh` checks passing)
-
-Progress: [██████████] 100%
+Phase: Milestone v1.0 complete (archived to `.planning/milestones/v1.0-*`)
+Plan: —
+Status: Awaiting next milestone (`v2.0`)
+Last activity: 2026-12-30 — Milestone v1.0 completed, tagged `v1.0.0`, and archived
 
 ## Performance Metrics
 
@@ -34,7 +37,7 @@ Progress: [██████████] 100%
 - Average duration: ~6 min
 - Total execution time: 1.25 hours
 
-**By Phase:**
+**By Phase (v1.0):**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
@@ -47,15 +50,11 @@ Progress: [██████████] 100%
 
 ### Decisions
 
-Full log in `.planning/PROJECT.md`. Recent decisions affecting current work:
-
-- Phase 4: `TlsDiagnostics` wired at single `serve_tls_with_router` chokepoint (`CONNECT` MITM + transparent SNI), zero secret/payload leakage into `WARN` logs or bounded `/healthz` snapshot.
-- Phase 4: Zero-crate `src/bridge_transport.rs` (`bridge-stdio` split-upstream EOF pump, `bridge-listen` `JoinSet` reaping + semaphore cap, `serve --unix-bind` `0o600` non-socket-safe bind).
-- Phase 4: Complete fail-closed `deploy/qubes/` kit (`proxyvm-redirect.sh` `nftables`+`iptables`, `qubes-rpc/subrun.Proxy`, default-deny `30-subrun.policy`, `install-guest-ca.sh` refusing `PRIVATE KEY`, `QUBES.md`).
+Full log in `.planning/PROJECT.md`.
 
 ### Pending Todos
 
-- Optional local CLI install for Phase 1's 3 skipped CLI probes: `brew install llm charmbracelet/tap/mods aichat`.
+None.
 
 ### Blockers/Concerns
 
@@ -65,10 +64,14 @@ None.
 
 | Category | Item | Status | Deferred At | Milestone |
 |----------|------|--------|-------------|-----------|
-| *(none)* | | | | |
+| verification_gaps | Phase 04: 04-VERIFICATION.md | human_needed | 2026-12-30 | v1.0 |
 
 ## Session Continuity
 
-Last session: 2026-12-29 22:32
-Stopped at: All 4 v1 phases complete and merged to `main` (100% v1 roadmap, 107 Rust + 6 Node tests, all 4 live smoke scripts green)
+Last session: 2026-12-30 01:02
+Stopped at: Milestone v1.0 MVP shipped and archived (`v1.0.0`; `111` Rust + `8` Node tests; Phases 1–3 `passed`, Phase 4 bare-metal Qubes deferred)
 Resume file: None
+
+## Operator Next Steps
+
+- Start the next milestone with `/gsd-new-milestone`

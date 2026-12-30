@@ -40,6 +40,10 @@ human_verification:
   - test: "Run `sudo deploy/qubes/install-guest-ca.sh <subrun-ca.pem>` inside a Fedora/Qubes TemplateVM."
     expected: "`update-ca-trust extract` installs `/etc/pki/ca-trust/source/anchors/subrun-ca.pem` and system `curl`/`python3` trust the ephemeral CA without `SSL_CERT_FILE`."
     why_human: "Only the Debian/Kali `update-ca-certificates` branch was exercised in OrbStack `kalilinux/kali-rolling:latest` (`04-03-SUMMARY.md`); Fedora `update-ca-trust` has not been executed live."
+audit_acknowledged:
+  milestone: v1.0
+  at: 2026-12-30
+  status: human_needed
 ---
 
 # Phase 4: Qubes OS ProxyVM & Detonation VM Boundary — Verification Report
