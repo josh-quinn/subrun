@@ -74,6 +74,8 @@ function readJsonBody(req) {
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
         settled = true;
+        chunks.length = 0;
+        req.resume();
         const err = new Error("Request body exceeds 16 MiB limit");
         err.statusCode = 413;
         err.errorType = "invalid_request_error";

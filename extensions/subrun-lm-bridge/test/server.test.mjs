@@ -291,7 +291,10 @@ test("returns 400 on malformed JSON, 404 on unknown routes/missing models, and 4
           res.on("data", (chunk) => {
             body += chunk.toString("utf8");
           });
-          res.on("end", () => finish({ status: res.statusCode, body }));
+          res.on("end", () => {
+            finish({ status: res.statusCode, body });
+            req.destroy();
+          });
           res.on("error", (err) => {
             if (!done) {
               done = true;
