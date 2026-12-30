@@ -1,6 +1,19 @@
 /target
 todo.md
 .claude/
-.github/
 .agents/
 AGENTS.md
+.archify/
+fixtures/__pycache__/
+
+# Local GSD Core runtime files inside .github/ (keep workflows & repo governance tracked)
+.github/.gsd-profile
+.github/.gsd-staging/
+.github/agents/
+.github/copilot-instructions.md
+.github/gsd-core/
+.github/gsd-file-manifest.json
+.github/gsd-install-state.json
+.github/hooks/
+.github/scripts/
+.github/skills/

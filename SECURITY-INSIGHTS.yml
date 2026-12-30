@@ -1,0 +1,53 @@
+# OpenSSF Security Insights v2 (https://github.com/ossf/security-insights)
+header:
+  schema-version: 2.0.0
+  last-updated: '2026-12-30'
+  last-reviewed: '2026-12-30'
+  url: https://github.com/josh-quinn/subrun/blob/main/SECURITY-INSIGHTS.yml
+project:
+  name: subrun
+  homepage: https://github.com/josh-quinn/subrun
+  repositories:
+    - name: subrun
+      url: https://github.com/josh-quinn/subrun
+      comment: Standalone Rust zero-fork AI subscription proxy runner
+  vulnerability-reporting:
+    reports-accepted: true
+    bug-bounty-available: false
+    policy: https://github.com/josh-quinn/subrun/blob/main/SECURITY.md
+repository:
+  url: https://github.com/josh-quinn/subrun
+  status: active
+  accepts-change-request: true
+  accepts-automated-change-request: true
+  core-team:
+    - name: josh-quinn
+      primary: true
+  license:
+    url: https://github.com/josh-quinn/subrun/blob/main/LICENSE
+    expression: Apache-2.0
+  security:
+    assessments:
+      self:
+        comment: https://github.com/josh-quinn/subrun/blob/main/DESIGN.md
+    tools:
+      - name: gitleaks
+        type: secret-scanning
+        rulesets: [default]
+        integration: {adhoc: true, ci: true, release: false}
+      - name: OSV-Scanner
+        type: SCA
+        rulesets: [default]
+        integration: {adhoc: false, ci: true, release: false}
+      - name: CodeQL
+        type: SAST
+        rulesets: [security-and-quality]
+        integration: {adhoc: false, ci: true, release: false}
+      - name: OpenSSF Scorecard
+        type: supply-chain
+        rulesets: [default]
+        integration: {adhoc: false, ci: true, release: false}
+      - name: cargo-clippy
+        type: linter
+        rulesets: [default]
+        integration: {adhoc: true, ci: true, release: false}

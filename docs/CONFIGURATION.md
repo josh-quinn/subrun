@@ -5,10 +5,10 @@ Every key, default, validation rule, and env var below is verified directly agai
 
 ## Config File Location & Format
 
-Default path: `$HOME/.config/subrun/config.json` (loaded automatically when present and `HOME` is non-empty). Override via `--config <PATH>`.
+Default path: `$HOME/.config/subrun/config.json` (loaded automatically when present and `HOME` is non-empty). Override via `--config /path/to/config.json`.
 
 - Absent default file: ignored cleanly (`Ok(None)`).
-- Present default file that is unreadable or invalid JSON, or any explicit `--config <PATH>` that is missing/unreadable/invalid: **fails closed** with an error.
+- Present default file that is unreadable or invalid JSON, or any explicit `--config /path/to/config.json` that is missing/unreadable/invalid: **fails closed** with an error.
 - `#[serde(deny_unknown_fields)]` is enabled on every config struct — unknown JSON keys are rejected.
 
 Minimal example (see [config.example.json](../config.example.json) for a full template):
@@ -70,7 +70,7 @@ shed = (limit > 0) && (used * 100 >= limit * 90)
 | Setting | Precedence (highest -> lowest) | Notes |
 | --- | --- | --- |
 | Active backend / pool | `--pool` / `--backend` (mutually exclusive) > `config.pool` | Passing `--backend` wraps in `PooledBackend` if `config.aliases` or `config.quotas` is non-empty. Omitting all three fails closed with `no backend or pool configured`. |
-| Config file path | `--config <PATH>` > `$HOME/.config/subrun/config.json` | Default file is optional if absent; explicit `--config` is always required. |
+| Config file path | `--config /path/to/config.json` > `$HOME/.config/subrun/config.json` | Default file is optional if absent; explicit `--config` is always required. |
 | VS Code LM URL | `--vscode-lm-url` > `config.vscode_lm.url` > `http://127.0.0.1:4000/v1/chat/completions` | No env var fallback for the URL. |
 | VS Code LM token | `--vscode-lm-token` > `SUBRUN_VSCODE_LM_TOKEN` > `config.vscode_lm.token` | Empty strings are ignored at each tier. |
 | Log verbosity | `RUST_LOG` > `--verbose` (`debug`) > default (`info`) | Logs write to `stderr`. |

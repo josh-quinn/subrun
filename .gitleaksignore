@@ -1,0 +1,5 @@
+# Verified false positives: synthetic dummy API key `sk-subrun-local` in Qubes verification docs
+# and unit-test canary string `sk-canary-secret-123` in tests/diagnostics_tests.rs.
+157086ba24b723fb42e2ba08ce0f57460e1f93ea:.planning/phases/04-qubes-os-proxyvm-detonation-vm-boundary/04-VERIFICATION.md:curl-auth-header:162
+157086ba24b723fb42e2ba08ce0f57460e1f93ea:.planning/phases/04-qubes-os-proxyvm-detonation-vm-boundary/04-VERIFICATION.md:curl-auth-header:195
+2bffaca85ec2a6a118289cf4d458d044063afa5e:tests/diagnostics_tests.rs:generic-api-key:284

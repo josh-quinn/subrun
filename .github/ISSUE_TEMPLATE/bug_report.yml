@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a bug in subrun interception, tool calling, pooling, containers, or boundary transports
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Exact command, target tool, backend (`claude`, `copilot`, `agy`, `vscode-lm`), and redacted logs (`RUST_LOG=subrun=debug`).
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Environment
+      description: Output of `subrun --version`, OS, and Docker/Qubes version if applicable.
+      placeholder: "subrun 1.0.0, macOS arm64, OrbStack 29.x"
+    validations:
+      required: true

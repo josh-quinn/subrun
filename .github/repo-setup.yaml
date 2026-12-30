@@ -1,0 +1,17 @@
+# What agent skills set up in this repository, and the answers they were given.
+# Agents: read this before setting the repo up again. Don't start over: confirm these answers
+# still hold, run jq-repo-setup's scripts/check-setup.py, and fix only what it reports.
+# Keep it true; update it when a decision changes.
+schema: 1
+setup:
+  skill: jq-repo-setup
+  date: 2026-12-30
+  visibility: public
+  project_type: tool
+  team: solo
+  github_plan: free
+  target: OSPS Baseline level 1, most of level 2, level 3 release integrity
+  security_contact: GitHub private vulnerability reporting
+  decisions: docs/adr/
+  skipped:
+    - OSPS-QA-07.01: solo maintainer, no second reviewer

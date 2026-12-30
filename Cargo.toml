@@ -3,6 +3,9 @@ name = "subrun"
 version = "1.0.0"
 edition = "2024"
 description = "Zero-fork AI subscription proxy runner"
+license = "Apache-2.0"
+repository = "https://github.com/josh-quinn/subrun"
+readme = "README.md"
 
 [dependencies]
 axum = "0.8"
