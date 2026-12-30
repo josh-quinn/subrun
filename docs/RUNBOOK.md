@@ -172,7 +172,7 @@ When all pool members are in cooldown or at `>= 90%` rolling quota, `subrun` ret
 ### Run automated and live smoke checks
 
 ```bash
-# Unit + integration tests (110 Rust tests + 7 Node tests)
+# Unit + integration tests (111 Rust tests + 7 Node tests)
 cargo test
 cargo clippy --all-targets -- -D warnings
 node --test extensions/subrun-lm-bridge/test/server.test.mjs

@@ -32,9 +32,6 @@ human_verification:
   - test: "Boot unmodified `artex:local` under `subrun container` with Postgres, complete interactive UI admin setup, and invoke `POST /api/llm/test` using only `sk-subrun-local`."
     expected: "`artex:local` completes a live LLM request routed transparently through host `subrun` with zero real API keys or host credential mounts."
     why_human: "In `02-03-SUMMARY.md`, `artex-worker:local` completed a live direct port-443 AI call, whereas `artex:local`'s `POST /api/llm/test` returned `401` requiring interactive UI admin setup."
-  - test: "Launch a real macOS Electron desktop app under `subrun exec --electron -- <app>` against a live backend."
-    expected: "App trusts the ephemeral CA via `--ignore-certificate-errors-spki-list=<pin>` and proxies API calls through `subrun`."
-    why_human: "SPKI pin math (matching `openssl`) and Chromium flag ordering are unit/smoke verified, but no live GUI Electron app was exercised."
   - test: "Run `subrun container --backend claude -- kalilinux/kali-rolling:latest sleep 60`, send `SIGINT` (Ctrl-C) and separately `SIGTERM`, then check `docker ps -a --filter 'name=subrun-'`."
     expected: "Both the generated target container and `subrun-net-*` sidecar are removed cleanly."
     why_human: "`SidecarGuard` cleanup is unit-tested via a stub `docker` binary and normal exits were checked live; interrupted live Docker daemon signal handling was not re-run in this audit."
@@ -152,33 +149,8 @@ Cross-phase security warning (Phase 2 ↔ Phase 4, tracked in `.planning/v1.0-MI
    ```
 **Pass condition:** Both `docker ps -a --filter 'name=subrun-'` commands print zero `subrun-net-*` or target containers.
 
-### 2. Real Electron desktop app with `--electron` (~3 min — Check 2.2)
-**Why human:** Only flag generation and `openssl` SPKI parity were verified programmatically.
-**Steps:**
-1. Launch an isolated VS Code Electron window via `subrun exec --electron`:
-   ```bash
-   cd /Users/joshquinn/development/repos/subrun
-   TMP_VSC="$(mktemp -d)"
-   RUST_LOG=subrun=debug ./target/debug/subrun exec --backend claude --electron -- \
-     "/Applications/Visual Studio Code.app/Contents/MacOS/Code" \
-     --user-data-dir "$TMP_VSC/user" \
-     --extensions-dir "$TMP_VSC/ext" \
-     --wait
-   ```
-2. In that new VS Code window, press **`Cmd + Shift + P`**, type `Toggle Developer Tools`, press **Enter**.
-3. Click the **Console** tab in DevTools, paste this snippet, and press **Enter**:
-   ```js
-   fetch("https://api.openai.com/v1/chat/completions", {
-     method: "POST",
-     headers: { "Authorization": "Bearer sk-subrun-local", "Content-Type": "application/json" },
-     body: JSON.stringify({ model: "gpt-4o", messages: [{ role: "user", content: "Reply with OK_ELECTRON" }] })
-   }).then(r => r.json()).then(console.log)
-   ```
-4. Close the temp VS Code window and delete the temp profile:
-   ```bash
-   rm -rf "$TMP_VSC"
-   ```
-**Pass condition:** DevTools Console prints an OpenAI JSON response containing `OK_ELECTRON` with zero TLS errors, and Terminal logs `intercepting allowlisted AI host host=api.openai.com`.
+### 2. Real Electron desktop app with `--electron` (PASSED 2026-12-30 — Check 2.2)
+**Result:** Verified live against macOS Visual Studio Code (`Code` binary) under `subrun exec --backend claude --electron`: non-AI hosts (`github.com`, `main.vscode-cdn.net`, `marketplace.visualstudio.com`) tunneled untouched, `https://api.openai.com/v1/chat/completions` passed TLS + leaf SPKI pin + `vscode-file://` CORS preflight (`e9aaa05`, `03413b3`) and returned a live `chat.completion` (`id: chatcmpl-7a97f35d59b94c73a2f60e3951307fc8`, `total_tokens: 13`) using only `sk-subrun-local`.
 
 ### 3. Interactive `artex:local` live LLM round-trip (~6 min — Check 2.1, `CONT-04`)
 **Why human:** Initial `artex:local` `POST /api/llm/test` returns `401` until interactive admin setup completes (only `artex-worker:local` ran headless in `02-03-SUMMARY.md`).
@@ -215,14 +187,14 @@ Cross-phase security warning (Phase 2 ↔ Phase 4, tracked in `.planning/v1.0-MI
 
 ## Gaps Summary
 
-**No code gaps found.** Automated tests, Go vet, SSRF guard on transparent SNI, public-only CA permissions, and container bypass rejection all pass. Overall status is `human_needed` for full `artex:local` interactive `POST /api/llm/test` verification (`CONT-04`), live Electron app testing, and live interrupted Docker teardown.
+**No code gaps found.** Automated tests, Go vet, SSRF guard on transparent SNI, public-only CA permissions, container bypass rejection, and live macOS Electron (`--electron`) interception all pass. Overall status is `human_needed` for full `artex:local` interactive `POST /api/llm/test` verification (`CONT-04`) and live interrupted Docker teardown.
 
 ## Verification Metadata
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `02-01..03-PLAN.md` `must_haves` + `02-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `02-01..03-PLAN.md` frontmatter
-**Automated checks:** `cargo test` (110/110), `cargo clippy --all-targets -- -D warnings` (pass), `go vet` (pass), `docker ps` leak check (empty)
-**Human checks required:** 3 (`artex:local` interactive LLM test, Electron app, interrupted live container cleanup)
+**Automated checks:** `cargo test` (111/111), `cargo clippy --all-targets -- -D warnings` (pass), `go vet` (pass), `docker ps` leak check (empty)
+**Human checks required:** 2 (`artex:local` interactive LLM test, interrupted live container cleanup)
 
 ---
 *Verified: 2026-12-29T22:40:27.138Z*
