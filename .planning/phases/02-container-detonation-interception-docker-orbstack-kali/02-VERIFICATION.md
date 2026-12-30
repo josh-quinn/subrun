@@ -32,9 +32,6 @@ human_verification:
   - test: "Boot unmodified `artex:local` under `subrun container` with Postgres, complete interactive UI admin setup, and invoke `POST /api/llm/test` using only `sk-subrun-local`."
     expected: "`artex:local` completes a live LLM request routed transparently through host `subrun` with zero real API keys or host credential mounts."
     why_human: "In `02-03-SUMMARY.md`, `artex-worker:local` completed a live direct port-443 AI call, whereas `artex:local`'s `POST /api/llm/test` returned `401` requiring interactive UI admin setup."
-  - test: "Run `subrun container --backend claude -- kalilinux/kali-rolling:latest sleep 60`, send `SIGINT` (Ctrl-C) and separately `SIGTERM`, then check `docker ps -a --filter 'name=subrun-'`."
-    expected: "Both the generated target container and `subrun-net-*` sidecar are removed cleanly."
-    why_human: "`SidecarGuard` cleanup is unit-tested via a stub `docker` binary and normal exits were checked live; interrupted live Docker daemon signal handling was not re-run in this audit."
 ---
 
 # Phase 2: Container & Detonation Interception (Docker / OrbStack / Kali) — Verification Report
@@ -125,29 +122,8 @@ Cross-phase security warning (Phase 2 ↔ Phase 4, tracked in `.planning/v1.0-MI
 
 ## Human Verification Required
 
-### 1. Live `SIGINT`/`SIGTERM` Docker sidecar teardown (~1 min — Check 2.3)
-**Why human:** `SidecarGuard` was unit-tested via a stub `docker` binary; interrupted teardown against the live Docker daemon was not exercised in this audit.
-**Steps:**
-1. Open Terminal and start a container under `subrun`:
-   ```bash
-   cd /Users/joshquinn/development/repos/subrun
-   ./target/debug/subrun container --backend claude -- --rm kalilinux/kali-rolling:latest sleep 60
-   ```
-2. Wait 3 seconds until you see `subrun container proxy ready`, then press **`Ctrl-C`** (`SIGINT`).
-3. Confirm zero leftover containers (must print only the header row):
-   ```bash
-   docker ps -a --filter 'name=subrun-'
-   ```
-4. Repeat for `SIGTERM`:
-   ```bash
-   ./target/debug/subrun container --backend claude -- --rm kalilinux/kali-rolling:latest sleep 60 &
-   SUBRUN_PID=$!
-   sleep 4
-   kill -TERM "$SUBRUN_PID"
-   wait "$SUBRUN_PID" || true
-   docker ps -a --filter 'name=subrun-'
-   ```
-**Pass condition:** Both `docker ps -a --filter 'name=subrun-'` commands print zero `subrun-net-*` or target containers.
+### 1. Live `SIGINT`/`SIGTERM` Docker sidecar teardown (PASSED 2026-12-30 — Check 2.3)
+**Result:** Verified live against OrbStack Docker with both `SIGINT` (`Ctrl-C`) and `SIGTERM` on `subrun container --backend claude -- --rm kalilinux/kali-rolling:latest sleep 60` (`subrun-net-1b63503f66a04b858d0756a9b5f5e685`): `docker ps -a --filter 'name=subrun-'` returned empty on both runs.
 
 ### 2. Real Electron desktop app with `--electron` (PASSED 2026-12-30 — Check 2.2)
 **Result:** Verified live against macOS Visual Studio Code (`Code` binary) under `subrun exec --backend claude --electron`: non-AI hosts (`github.com`, `main.vscode-cdn.net`, `marketplace.visualstudio.com`) tunneled untouched, `https://api.openai.com/v1/chat/completions` passed TLS + leaf SPKI pin + `vscode-file://` CORS preflight (`e9aaa05`, `03413b3`) and returned a live `chat.completion` (`id: chatcmpl-7a97f35d59b94c73a2f60e3951307fc8`, `total_tokens: 13`) using only `sk-subrun-local`.
@@ -187,14 +163,14 @@ Cross-phase security warning (Phase 2 ↔ Phase 4, tracked in `.planning/v1.0-MI
 
 ## Gaps Summary
 
-**No code gaps found.** Automated tests, Go vet, SSRF guard on transparent SNI, public-only CA permissions, container bypass rejection, and live macOS Electron (`--electron`) interception all pass. Overall status is `human_needed` for full `artex:local` interactive `POST /api/llm/test` verification (`CONT-04`) and live interrupted Docker teardown.
+**No code gaps found.** Automated tests, Go vet, SSRF guard on transparent SNI, public-only CA permissions, container bypass rejection, live macOS Electron (`--electron`) interception, and live `SIGINT`/`SIGTERM` Docker teardown all pass. Overall status is `human_needed` solely for full `artex:local` interactive `POST /api/llm/test` verification (`CONT-04`).
 
 ## Verification Metadata
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `02-01..03-PLAN.md` `must_haves` + `02-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `02-01..03-PLAN.md` frontmatter
 **Automated checks:** `cargo test` (111/111), `cargo clippy --all-targets -- -D warnings` (pass), `go vet` (pass), `docker ps` leak check (empty)
-**Human checks required:** 2 (`artex:local` interactive LLM test, interrupted live container cleanup)
+**Human checks required:** 1 (`artex:local` interactive LLM test)
 
 ---
 *Verified: 2026-12-29T22:40:27.138Z*
