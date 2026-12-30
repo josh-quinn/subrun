@@ -6,9 +6,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::domain::{
-    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat,
-    ReasoningSignature, ReasoningSignatureKind, StopReason, StreamTransitionError, ToolCall,
-    ToolChoice, ToolDefinition, ToolResult, Usage,
+    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
+    MAX_IMAGES_PER_REQUEST, OutputFormat, ReasoningSignature, ReasoningSignatureKind, StopReason,
+    StreamTransitionError, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
+    parse_image_data_uri,
 };
 use crate::protocol::ProtocolError;
 use crate::protocol::reasoning_vault::ReasoningVault;
@@ -201,6 +202,12 @@ pub fn parse_responses_request(
     }
 
     parse_responses_input(&raw.input, vault, &mut system_parts, &mut messages)?;
+    let total_images: usize = messages.iter().map(|m| m.images.len()).sum();
+    if total_images > MAX_IMAGES_PER_REQUEST {
+        return Err(ProtocolError::InvalidRequest(format!(
+            "request exceeds maximum of {MAX_IMAGES_PER_REQUEST} images"
+        )));
+    }
     if messages.is_empty() {
         return Err(ProtocolError::InvalidRequest(
             "input produced no conversation messages".to_owned(),
@@ -275,17 +282,34 @@ fn parse_input_item(
     match item_type {
         "message" => {
             let role = obj.get("role").and_then(Value::as_str).unwrap_or("user");
-            let text = extract_input_content(obj.get("content"))?;
+            let (text, images) = extract_input_content(obj.get("content"))?;
             match role {
                 "system" | "developer" => {
+                    if !images.is_empty() {
+                        return Err(ProtocolError::InvalidRequest(
+                            "system/developer messages cannot include image attachments".to_owned(),
+                        ));
+                    }
                     if !text.is_empty() {
                         system_parts.push(text);
                     }
                 }
-                "user" => messages.push(CanonicalMessage::text(CanonicalRole::User, text)),
-                "assistant" => {
-                    messages.push(CanonicalMessage::text(CanonicalRole::Assistant, text))
-                }
+                "user" => messages.push(CanonicalMessage {
+                    role: CanonicalRole::User,
+                    content: text,
+                    tool_calls: Vec::new(),
+                    tool_result: None,
+                    reasoning_signatures: Vec::new(),
+                    images,
+                }),
+                "assistant" => messages.push(CanonicalMessage {
+                    role: CanonicalRole::Assistant,
+                    content: text,
+                    tool_calls: Vec::new(),
+                    tool_result: None,
+                    reasoning_signatures: Vec::new(),
+                    images,
+                }),
                 other => {
                     return Err(ProtocolError::InvalidRequest(format!(
                         "unsupported Responses message role '{other}'"
@@ -330,6 +354,7 @@ fn parse_input_item(
                 }],
                 tool_result: None,
                 reasoning_signatures: Vec::new(),
+                images: Vec::new(),
             });
         }
         "function_call_output" => {
@@ -357,6 +382,7 @@ fn parse_input_item(
                     is_error: false,
                 }),
                 reasoning_signatures: Vec::new(),
+                images: Vec::new(),
             });
         }
         "reasoning" => {
@@ -376,6 +402,7 @@ fn parse_input_item(
                         tool_calls: Vec::new(),
                         tool_result: None,
                         reasoning_signatures: vec![sig],
+                        images: Vec::new(),
                     });
                 }
             }
@@ -389,18 +416,46 @@ fn parse_input_item(
     Ok(())
 }
 
-fn extract_input_content(raw: Option<&Value>) -> Result<String, ProtocolError> {
+fn extract_input_content(
+    raw: Option<&Value>,
+) -> Result<(String, Vec<ImageAttachment>), ProtocolError> {
     match raw {
-        None | Some(Value::Null) => Ok(String::new()),
-        Some(Value::String(s)) => Ok(s.clone()),
+        None | Some(Value::Null) => Ok((String::new(), Vec::new())),
+        Some(Value::String(s)) => Ok((s.clone(), Vec::new())),
         Some(Value::Array(parts)) => {
             let mut out = Vec::new();
+            let mut images = Vec::new();
             for part in parts {
-                if let Some(text) = part.get("text").and_then(Value::as_str) {
-                    out.push(text);
+                match part.get("type").and_then(Value::as_str) {
+                    Some("input_image") | Some("image_url") => {
+                        let url = match part.get("image_url") {
+                            Some(Value::String(s)) => s.as_str(),
+                            Some(Value::Object(obj)) => {
+                                obj.get("url").and_then(Value::as_str).ok_or_else(|| {
+                                    ProtocolError::InvalidRequest(
+                                        "Responses input_image object missing string url"
+                                            .to_owned(),
+                                    )
+                                })?
+                            }
+                            _ => {
+                                return Err(ProtocolError::InvalidRequest(
+                                    "Responses input_image part missing image_url".to_owned(),
+                                ));
+                            }
+                        };
+                        images.push(
+                            parse_image_data_uri(url).map_err(ProtocolError::InvalidRequest)?,
+                        );
+                    }
+                    _ => {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            out.push(text);
+                        }
+                    }
                 }
             }
-            Ok(out.join(""))
+            Ok((out.join(""), images))
         }
         _ => Err(ProtocolError::InvalidRequest(
             "Responses message content must be a string or array of parts".to_owned(),

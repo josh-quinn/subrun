@@ -2,8 +2,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::domain::{
-    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, OutputFormat, StopReason,
-    StreamPhase, StreamTransitionError, ToolCall, ToolChoice, ToolDefinition, ToolResult, Usage,
+    CanonicalEvent, CanonicalMessage, CanonicalRequest, CanonicalRole, ImageAttachment,
+    MAX_IMAGES_PER_REQUEST, OutputFormat, StopReason, StreamPhase, StreamTransitionError, ToolCall,
+    ToolChoice, ToolDefinition, ToolResult, Usage, parse_image_data_uri,
 };
 use crate::protocol::ProtocolError;
 use crate::protocol::sse::{SseEncoder, format_sse_data, format_sse_done};
@@ -52,16 +53,35 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
 
     let mut system_parts = Vec::new();
     let mut messages = Vec::new();
+    let mut total_images = 0usize;
 
     for msg in raw.messages {
-        let text = extract_openai_content(&msg.content)?;
+        let (text, images) = extract_openai_content(&msg.content)?;
+        total_images += images.len();
+        if total_images > MAX_IMAGES_PER_REQUEST {
+            return Err(ProtocolError::InvalidRequest(format!(
+                "request exceeds maximum of {MAX_IMAGES_PER_REQUEST} images"
+            )));
+        }
         match msg.role.as_str() {
             "system" | "developer" => {
+                if !images.is_empty() {
+                    return Err(ProtocolError::InvalidRequest(
+                        "system/developer messages cannot include image attachments".to_owned(),
+                    ));
+                }
                 if !text.is_empty() {
                     system_parts.push(text);
                 }
             }
-            "user" => messages.push(CanonicalMessage::text(CanonicalRole::User, text)),
+            "user" => messages.push(CanonicalMessage {
+                role: CanonicalRole::User,
+                content: text,
+                tool_calls: Vec::new(),
+                tool_result: None,
+                reasoning_signatures: Vec::new(),
+                images,
+            }),
             "assistant" => {
                 let tool_calls = parse_openai_assistant_tool_calls(msg.tool_calls.as_ref())?;
                 messages.push(CanonicalMessage {
@@ -70,6 +90,7 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
                     tool_calls,
                     tool_result: None,
                     reasoning_signatures: Vec::new(),
+                    images,
                 });
             }
             "tool" => {
@@ -91,6 +112,7 @@ pub fn parse_chat_completion_request(body: &[u8]) -> Result<CanonicalRequest, Pr
                         is_error: false,
                     }),
                     reasoning_signatures: Vec::new(),
+                    images,
                 });
             }
             other => {
@@ -375,20 +397,46 @@ fn parse_openai_response_format(raw: Option<&Value>) -> Result<OutputFormat, Pro
     }
 }
 
-fn extract_openai_content(content: &Value) -> Result<String, ProtocolError> {
+fn extract_openai_content(
+    content: &Value,
+) -> Result<(String, Vec<ImageAttachment>), ProtocolError> {
     match content {
-        Value::Null => Ok(String::new()),
-        Value::String(s) => Ok(s.clone()),
+        Value::Null => Ok((String::new(), Vec::new())),
+        Value::String(s) => Ok((s.clone(), Vec::new())),
         Value::Array(parts) => {
             let mut texts = Vec::new();
+            let mut images = Vec::new();
             for part in parts {
-                if part.get("type").and_then(Value::as_str) == Some("text")
-                    && let Some(text) = part.get("text").and_then(Value::as_str)
-                {
-                    texts.push(text);
+                match part.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            texts.push(text);
+                        }
+                    }
+                    Some("image_url") => {
+                        let url = match part.get("image_url") {
+                            Some(Value::String(s)) => s.as_str(),
+                            Some(Value::Object(obj)) => {
+                                obj.get("url").and_then(Value::as_str).ok_or_else(|| {
+                                    ProtocolError::InvalidRequest(
+                                        "OpenAI image_url object missing string url".to_owned(),
+                                    )
+                                })?
+                            }
+                            _ => {
+                                return Err(ProtocolError::InvalidRequest(
+                                    "OpenAI image_url part missing url".to_owned(),
+                                ));
+                            }
+                        };
+                        let attachment =
+                            parse_image_data_uri(url).map_err(ProtocolError::InvalidRequest)?;
+                        images.push(attachment);
+                    }
+                    _ => {}
                 }
             }
-            Ok(texts.join("\n"))
+            Ok((texts.join("\n"), images))
         }
         other => Err(ProtocolError::InvalidRequest(format!(
             "unsupported OpenAI message content type: {other}"

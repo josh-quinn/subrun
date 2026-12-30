@@ -12,6 +12,7 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use crate::backend::AnyBackend;
+use crate::backend::hybrid::HybridPreRouteBackend;
 use crate::backend::pool::{PoolConfig, PoolMember, PooledBackend};
 use crate::bridge_transport::{BridgeTransportError, UnixTarget, wait_for_shutdown_signal};
 #[cfg(unix)]
@@ -129,42 +130,52 @@ pub fn build_configured_backend(
     debug!(vscode_lm_auth_configured, "resolved vscode-lm bridge auth");
 
     let primary_id = resolved.pool[0];
-    if resolved.pool.len() == 1 && resolved.aliases.is_empty() && resolved.quotas.is_empty() {
-        let single = AnyBackend::new_with_vscode_token(
-            primary_id,
-            effective_vscode_lm_url,
-            effective_vscode_lm_token,
-            tool_bridge,
-        )?;
-        return Ok((Arc::new(single), primary_id));
-    }
+    let core_backend =
+        if resolved.pool.len() == 1 && resolved.aliases.is_empty() && resolved.quotas.is_empty() {
+            AnyBackend::new_with_vscode_token(
+                primary_id,
+                effective_vscode_lm_url,
+                effective_vscode_lm_token,
+                tool_bridge,
+            )?
+        } else {
+            let mut members = Vec::with_capacity(resolved.pool.len());
+            for member_id in resolved.pool {
+                let inner = AnyBackend::new_with_vscode_token(
+                    member_id,
+                    effective_vscode_lm_url.clone(),
+                    effective_vscode_lm_token.clone(),
+                    tool_bridge,
+                )?;
+                members.push(PoolMember {
+                    id: member_id,
+                    backend: Arc::new(inner),
+                });
+            }
 
-    let mut members = Vec::with_capacity(resolved.pool.len());
-    for member_id in resolved.pool {
-        let inner = AnyBackend::new_with_vscode_token(
-            member_id,
-            effective_vscode_lm_url.clone(),
-            effective_vscode_lm_token.clone(),
-            tool_bridge,
-        )?;
-        members.push(PoolMember {
-            id: member_id,
-            backend: Arc::new(inner),
-        });
-    }
+            let pool_cfg = PoolConfig {
+                sticky_ttl: Duration::from_secs(resolved.sticky_ttl_secs),
+                default_cooldown: Duration::from_secs(resolved.default_cooldown_secs),
+                quotas: resolved.quotas,
+                aliases: resolved.aliases,
+            };
+            AnyBackend::Pool(Box::new(PooledBackend::new(members, pool_cfg)))
+        };
 
-    let pool_cfg = PoolConfig {
-        sticky_ttl: Duration::from_secs(resolved.sticky_ttl_secs),
-        default_cooldown: Duration::from_secs(resolved.default_cooldown_secs),
-        quotas: resolved.quotas,
-        aliases: resolved.aliases,
+    let final_backend = match resolved.local_preroute {
+        Some(pre) if pre.enabled => {
+            info!(
+                url = %pre.url,
+                model = %pre.model,
+                max_prompt_chars = pre.max_prompt_chars,
+                "hybrid local pre-routing enabled"
+            );
+            AnyBackend::Hybrid(Box::new(HybridPreRouteBackend::new(pre, core_backend)?))
+        }
+        _ => core_backend,
     };
-    Ok((
-        Arc::new(AnyBackend::Pool(Box::new(PooledBackend::new(
-            members, pool_cfg,
-        )))),
-        primary_id,
-    ))
+
+    Ok((Arc::new(final_backend), primary_id))
 }
 
 /// Computes environment variables injected into `subrun exec` child processes.
@@ -573,6 +584,17 @@ fn print_serve_instructions(
                 .collect();
             format!("pool={}", ids.join(","))
         }
+        AnyBackend::Hybrid(hybrid) => match hybrid.inner() {
+            AnyBackend::Pool(pool) => {
+                let ids: Vec<&str> = pool
+                    .member_ids()
+                    .into_iter()
+                    .map(BackendId::as_str)
+                    .collect();
+                format!("hybrid+pool={}", ids.join(","))
+            }
+            _ => format!("hybrid+backend={primary_backend}"),
+        },
         _ => format!("backend={primary_backend}"),
     };
     eprintln!("subrun serve listening ({backend_desc}, tool_bridge={tool_bridge})");

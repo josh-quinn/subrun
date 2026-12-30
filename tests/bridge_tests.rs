@@ -1211,6 +1211,7 @@ fn vscode_lm_forwards_tools_and_parses_streaming_delta_tool_calls() {
         }],
         tool_result: None,
         reasoning_signatures: Vec::new(),
+        images: Vec::new(),
     });
     req.messages.push(CanonicalMessage {
         role: CanonicalRole::Tool,
@@ -1222,6 +1223,7 @@ fn vscode_lm_forwards_tools_and_parses_streaming_delta_tool_calls() {
             is_error: false,
         }),
         reasoning_signatures: Vec::new(),
+        images: Vec::new(),
     });
 
     let body = build_request_body(&req, ToolBridgeMode::Auto);

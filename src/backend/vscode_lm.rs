@@ -80,7 +80,23 @@ pub fn build_request_body(req: &CanonicalRequest, tool_bridge: ToolBridgeMode) -
                     CanonicalRole::Assistant => "assistant",
                     CanonicalRole::Tool => "tool",
                 };
-                messages.push(json!({ "role": role_str, "content": msg.content }));
+                if msg.images.is_empty() {
+                    messages.push(json!({ "role": role_str, "content": msg.content }));
+                } else {
+                    let mut parts = Vec::with_capacity(msg.images.len() + 1);
+                    if !msg.content.is_empty() {
+                        parts.push(json!({ "type": "text", "text": msg.content }));
+                    }
+                    for img in &msg.images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.media_type, img.data_base64)
+                            }
+                        }));
+                    }
+                    messages.push(json!({ "role": role_str, "content": parts }));
+                }
             }
         }
     }

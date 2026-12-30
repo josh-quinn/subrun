@@ -42,6 +42,38 @@ pub enum ConfigError {
     Validation(String),
 }
 
+/// Optional loopback-only local model (Ollama / LM Studio) pre-routing configuration (`HYBR-01`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalPreRouteConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub url: String,
+    pub model: String,
+    #[serde(default = "default_preroute_max_prompt_chars")]
+    pub max_prompt_chars: usize,
+    #[serde(default = "default_preroute_max_messages")]
+    pub max_messages: usize,
+    #[serde(default)]
+    pub allow_tools: bool,
+    #[serde(default)]
+    pub allow_structured: bool,
+    #[serde(default = "default_preroute_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+fn default_preroute_max_prompt_chars() -> usize {
+    600
+}
+
+fn default_preroute_max_messages() -> usize {
+    4
+}
+
+fn default_preroute_timeout_secs() -> u64 {
+    10
+}
+
 /// Runtime configuration produced by merging an optional JSON config with CLI flags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRuntimeConfig {
@@ -51,6 +83,7 @@ pub struct ResolvedRuntimeConfig {
     pub quotas: BTreeMap<BackendId, BackendQuotaConfig>,
     pub aliases: BTreeMap<String, ModelAliasTarget>,
     pub vscode_lm: VscodeLmConfig,
+    pub local_preroute: Option<LocalPreRouteConfig>,
 }
 
 /// Request and token ceiling for a single rolling quota window (`0` = unlimited).
@@ -107,6 +140,8 @@ pub struct SubrunConfig {
     pub aliases: BTreeMap<String, ModelAliasTarget>,
     #[serde(default)]
     pub vscode_lm: VscodeLmConfig,
+    #[serde(default)]
+    pub local_preroute: Option<LocalPreRouteConfig>,
 }
 
 impl Default for SubrunConfig {
@@ -118,6 +153,7 @@ impl Default for SubrunConfig {
             quotas: BTreeMap::new(),
             aliases: BTreeMap::new(),
             vscode_lm: VscodeLmConfig::default(),
+            local_preroute: None,
         }
     }
 }
@@ -180,6 +216,21 @@ impl SubrunConfig {
 
         if let Some(url) = self.vscode_lm.url.as_deref() {
             validate_loopback_url(url)?;
+        }
+
+        if let Some(pre) = &self.local_preroute {
+            validate_loopback_url(&pre.url)?;
+            if pre.enabled && pre.model.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "local_preroute.model must not be empty when enabled".to_owned(),
+                ));
+            }
+            if pre.max_prompt_chars == 0 || pre.max_messages == 0 || pre.timeout_secs == 0 {
+                return Err(ConfigError::Validation(
+                    "local_preroute max_prompt_chars, max_messages, and timeout_secs must be > 0"
+                        .to_owned(),
+                ));
+            }
         }
 
         // Reject multi-step alias cycles across distinct keys while allowing single-hop
@@ -278,6 +329,7 @@ pub fn merge_runtime_config(
         quotas: cfg.quotas,
         aliases: cfg.aliases,
         vscode_lm: cfg.vscode_lm,
+        local_preroute: cfg.local_preroute,
     })
 }
 
@@ -513,10 +565,12 @@ pub fn parse_pool_arg(raw: &str) -> Result<Vec<BackendId>, ConfigError> {
             "claude" => BackendId::Claude,
             "copilot" => BackendId::Copilot,
             "agy" => BackendId::Agy,
+            "codex-acp" => BackendId::CodexAcp,
+            "gemini" => BackendId::Gemini,
             "vscode-lm" => BackendId::VscodeLm,
             other => {
                 return Err(ConfigError::InvalidPoolArg(format!(
-                    "unknown backend '{other}' (expected claude, copilot, agy, or vscode-lm)"
+                    "unknown backend '{other}' (expected claude, copilot, agy, codex-acp, gemini, or vscode-lm)"
                 )));
             }
         };

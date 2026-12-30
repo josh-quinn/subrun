@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use crate::backend::AnyBackend;
 use crate::config::{
-    BackendQuotaConfig, ModelAliasTarget, SubrunConfig, VscodeLmConfig, load_config,
-    save_config_atomic,
+    BackendQuotaConfig, LocalPreRouteConfig, ModelAliasTarget, SubrunConfig, VscodeLmConfig,
+    load_config, save_config_atomic,
 };
 use crate::domain::BackendId;
 use crate::proxy::diagnostics::TlsDiagnostics;
@@ -375,6 +375,8 @@ struct SanitizedConfigView {
     quotas: BTreeMap<BackendId, BackendQuotaConfig>,
     aliases: BTreeMap<String, ModelAliasTarget>,
     vscode_lm: SanitizedVscodeLmView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_preroute: Option<LocalPreRouteConfig>,
 }
 
 fn sanitize_config(
@@ -399,6 +401,7 @@ fn sanitize_config(
             url: cfg.vscode_lm.url.clone(),
             token_configured,
         },
+        local_preroute: cfg.local_preroute.clone(),
     }
 }
 
@@ -444,6 +447,8 @@ struct ConfigUpdatePayload {
     aliases: BTreeMap<String, ModelAliasTarget>,
     #[serde(default)]
     vscode_lm: Option<VscodeLmUpdateInput>,
+    #[serde(default)]
+    local_preroute: Option<LocalPreRouteConfig>,
 }
 
 async fn handle_put_config(
@@ -483,6 +488,7 @@ async fn handle_put_config(
         quotas: payload.quotas,
         aliases: payload.aliases,
         vscode_lm,
+        local_preroute: payload.local_preroute.or(existing.local_preroute),
     };
 
     if let Err(err) = save_config_atomic(&state.config_path, &updated) {
@@ -524,6 +530,8 @@ async fn handle_ping_backend(
         BackendId::Claude => probe_cli_version("claude", &["--version"]).await,
         BackendId::Copilot => probe_cli_version("copilot", &["--version"]).await,
         BackendId::Agy => probe_cli_version("agy", &["--version"]).await,
+        BackendId::CodexAcp => probe_cli_version("codex-acp", &["--version"]).await,
+        BackendId::Gemini => probe_cli_version("gemini", &["--version"]).await,
         BackendId::VscodeLm => {
             probe_vscode_lm(&state.vscode_lm_url, state.vscode_lm_token.as_deref()).await
         }
