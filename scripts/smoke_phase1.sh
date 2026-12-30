@@ -124,6 +124,7 @@ if command -v mods >/dev/null 2>&1; then
   echo "--- RUN CLI: mods"
   # macOS Go ignores SSL_CERT_FILE (uses Security.framework) and mods.yml hardcodes
   # https://api.openai.com/v1, so point an ephemeral mods.yml at subrun's Tier 1 OPENAI_BASE_URL.
+  # shellcheck disable=SC2016
   mods_out="$("$SUBRUN_BIN" exec --backend "$primary_backend" -- sh -c '
     mods_home="$(mktemp -d)"
     trap "rm -rf \"$mods_home\"" EXIT

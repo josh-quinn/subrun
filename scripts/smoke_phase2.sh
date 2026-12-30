@@ -317,6 +317,7 @@ elif docker pull postgres:16-alpine >/dev/null 2>&1; then
 fi
 
 if [[ "$pg_ready" == "true" ]]; then
+  # shellcheck disable=SC2016
   run_check artex "Unmodified artex:local boots with ephemeral Postgres inside subrun container" \
     bash -c '
       set -euo pipefail
