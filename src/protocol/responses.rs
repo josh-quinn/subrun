@@ -464,9 +464,10 @@ fn parse_input_item(
             }
         }
         other => {
-            return Err(ProtocolError::InvalidRequest(format!(
-                "unsupported Responses input item type '{other}'"
-            )));
+            tracing::debug!(
+                item_type = %other,
+                "ignoring unsupported Responses input item type"
+            );
         }
     }
     Ok(())
