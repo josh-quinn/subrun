@@ -38,7 +38,17 @@ Any unmodified API-key AI tool runs cleanly off the shelf against the user's exi
 
 ### Active
 
-*(All v2.0 requirements validated — next milestone v3+ deferred items tracked in `.planning/REQUIREMENTS.md`.)*
+- [ ] **FEAT-01**: Feature-by-feature inventory & `/deep-research` gap analysis across all protocols, backends, tool bridges, pooling, and interception tiers (Phase 9)
+- [ ] **FEAT-02**: Remediate high-impact feature gaps and edge-case bugs with regression tests before `v2.0.0` (Phase 9)
+- [ ] **AUD-01**: Full ASVS L2/L3 STRIDE security audit across all code paths and deployment topologies (Phase 10)
+- [ ] **AUD-02**: Remediate Critical/High/Medium security findings and resolve/evidence-disposition CodeQL alerts `#10/#12/#13` (Phase 10)
+- [ ] **AUD-03**: Update `docs/SECURITY_ASSESSMENT.md` and pass all security/static gates with `0` `unsafe` (Phase 10)
+- [ ] **UX-01**: Google Stitch project + GSD `11-UI-SPEC.md` design contract using Stitch MCP and UX/design skills (Phase 11)
+- [ ] **UX-02**: Implement Stitch-approved UX/UI in single-binary `src/ui/` preserving strict CSP, CSPRNG auth, and loopback isolation (Phase 11)
+- [ ] **UX-03**: Pass GSD 6-pillar `ui-review` + WCAG 2.2 AA accessibility audit with live Chromium verification (Phase 11)
+- [ ] **DOC-01**: Diátaxis documentation overhaul with zero gaps of assumed knowledge (Phase 12)
+- [ ] **DOC-02**: `technical-writing` + `unslop` editorial review across all user-facing docs (Phase 12)
+- [ ] **DOC-03**: 100% live-source fact verification (`gsd-doc-verifier`) with zero stale defaults or broken links (Phase 12)
 
 ### Out of Scope
 
