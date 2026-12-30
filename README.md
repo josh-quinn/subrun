@@ -9,11 +9,11 @@
 [![Rust Edition 2024](https://img.shields.io/badge/Rust-edition%202024-orange.svg)](Cargo.toml)
 [![Release](https://img.shields.io/github/v/release/josh-quinn/subrun?display_name=tag)](https://github.com/josh-quinn/subrun/releases)
 
-Run unmodified, API-key-only AI tools (Python, Node.js, Go, Rust, Electron, containers, and isolated VMs) against your local official AI subscriptions (`claude`, `copilot --acp`, `agy acp`, and VS Code `vscode.lm`) without forking upstream repos or exposing real credentials to untrusted targets.
+Run unmodified, API-key-only AI tools (Python, Node.js, Go, Rust, Electron, containers, and isolated VMs) against your local official AI subscriptions (`claude`, `copilot --acp`, `agy acp`, `codex-acp`, `gemini`, and VS Code `vscode.lm`, with optional local Ollama/LM Studio hybrid pre-routing) without forking upstream repos or exposing real credentials to untrusted targets.
 
 ## Architecture
 
-Untrusted targets receive only the dummy key `sk-subrun-local`. `subrun` terminates TLS strictly for allowlisted AI API hosts (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) using an in-memory ephemeral Root CA, translates OpenAI and Anthropic requests (including streaming SSE, tool calls, and JSON schemas) into a canonical IR, and routes them across your local subscription backends with quota shedding and failover.
+Untrusted targets receive only the dummy key `sk-subrun-local`. `subrun` terminates TLS strictly for allowlisted AI API hosts (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) using an in-memory ephemeral Root CA, translates OpenAI (`/v1/chat/completions` and `/v1/responses`), Anthropic (`/v1/messages`), and Google Gemini (`generateContent`/`streamGenerateContent`) requests — including streaming SSE, tool calls, JSON schemas, reasoning signatures, and bounded base64 images — into a canonical IR, and routes them across your local subscription backends with quota shedding, failover, and an isolated loopback web control plane (`--ui`).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/subrun-architecture-dark.svg" />
@@ -40,7 +40,8 @@ Untrusted targets receive only the dummy key `sk-subrun-local`. `subrun` termina
 | **Tier 1** | Base URL + dummy API key env (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `sk-subrun-local`) | Well-behaved SDKs and CLIs (`llm`, `mods`, `aichat`) | Zero TLS termination needed |
 | **Tier 2** | Allowlisted HTTPS `CONNECT` MITM + ephemeral Root CA (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`) | Tools with hardcoded upstream URLs (Python, Node, Rust, Go) | Non-AI hosts tunnel untouched; SSRF guard blocks private/loopback IPs |
 | **Tier 3** | Runtime hooks (`NODE_OPTIONS` `undici`/`fetch`, Python `sitecustomize`) + Chromium/Electron `--electron` SPKI pin | Bundled CA / non-proxy-aware Node, Python, and Electron apps | Ephemeral leaf SPKI pin + desktop-scheme CORS (`vscode-file://`, `app://`) |
-| **Tier 4** | Transparent TLS SNI interception (`NET_ADMIN` netshoot sidecar, Qubes `ProxyVM` `nftables`, `qrexec`/Unix sockets) | Unprivileged Docker/OrbStack/Kali containers and air-gapped VMs | Target container stays unprivileged; IPv6 dropped on ProxyVM by default |
+| **Tier 4** | Transparent TLS SNI interception (`NET_ADMIN` netshoot sidecar, rootless `unshare -Urn` + `slirp4netns`/`graftcp`, Qubes `ProxyVM` `nftables`, `qrexec`/Unix sockets) | Unprivileged Docker/OrbStack/Kali containers, rootless Linux binaries, and air-gapped VMs | `--rootless` drops all caps (`--cap-drop=ALL`) with zero `NET_ADMIN` sidecar |
+| **Tier 5** | Native macOS transparent redirector (scoped `pf` anchor `subrun macos-pf` + `NETransparentProxyProvider` System Extension) | Stubborn host macOS binaries outside containers that ignore proxy env vars | Scoped strictly to resolved public IPs of the 3 allowlisted AI hosts (`user != <uid>`) |
 
 ## Prerequisites
 
@@ -49,7 +50,9 @@ Untrusted targets receive only the dummy key `sk-subrun-local`. `subrun` termina
   - `claude` CLI (Claude Code subscription login)
   - `copilot` CLI (`copilot --acp`)
   - `agy` CLI (`agy acp`)
+  - `codex-acp` CLI (Codex ACP) or Google `gemini` CLI
   - VS Code `>= 1.95.0` with [`extensions/subrun-lm-bridge`](extensions/subrun-lm-bridge/README.md) (`vscode-lm`)
+  - Optional loopback Ollama / LM Studio server (`local_preroute` in `config.json`)
 - **Optional**: Docker / OrbStack (for `subrun container`, default sidecar `nicolaka/netshoot:v0.14`) and Node.js `>= 22` (to run `extensions/subrun-lm-bridge` tests)
 
 ## Install
@@ -95,17 +98,19 @@ Forces Tier 2 TLS MITM only (omits `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL`) w
 
 ```bash
 subrun container --backend claude -- --rm kalilinux/kali-rolling:latest <cmd...>
+# Or rootless mode (zero CAP_NET_ADMIN sidecar, --cap-drop=ALL):
+subrun container --rootless --backend claude -- --rm kalilinux/kali-rolling:latest <cmd...>
 ```
 
-Starts ephemeral host listeners (`--bind-host 0.0.0.0` by default) and a `NET_ADMIN` sidecar (`nicolaka/netshoot:v0.14`) that DNATs TCP port `443` to the host transparent TLS SNI listener, while keeping the target container unprivileged.
+Starts ephemeral host listeners (`--bind-host 0.0.0.0` by default) and either a `NET_ADMIN` sidecar (`nicolaka/netshoot:v0.14`) that DNATs TCP port `443` to the host transparent TLS SNI listener, or `--rootless` direct unprivileged execution with `--cap-drop=ALL`.
 
-### 3. `subrun serve` — Persistent HTTP + MITM + transparent + Unix-socket proxy
+### 3. `subrun serve` — Persistent HTTP + MITM + transparent + Unix-socket proxy + Control UI
 
 ```bash
-subrun serve --pool claude,copilot,agy --bind 127.0.0.1:8787 --mitm-bind 127.0.0.1:8788
+subrun serve --pool claude,copilot,agy --bind 127.0.0.1:8787 --mitm-bind 127.0.0.1:8788 --ui 127.0.0.1:8789
 ```
 
-Prints copy-paste host shell, Docker/OrbStack, and Qubes wiring snippets. Add `--transparent-bind 0.0.0.0:8443` for direct TLS SNI interception or `--unix-bind /tmp/subrun-sock/subrun.sock --unix-mode 0600 --unix-target mitm` for host-to-VM transport.
+Prints copy-paste host shell, Docker/OrbStack, and Qubes wiring snippets, plus a tokenized loopback-only dashboard URL (`--ui`). Add `--transparent-bind 0.0.0.0:8443` for direct TLS SNI interception or `--unix-bind /tmp/subrun-sock/subrun.sock --unix-mode 0600 --unix-target mitm` for host-to-VM transport.
 
 ### 4. `subrun bridge-stdio` — Bridge stdin/stdout to a local endpoint
 
@@ -144,6 +149,7 @@ Report security vulnerabilities privately via [GitHub Private Vulnerability Repo
 - [docs/RUNBOOK.md](docs/RUNBOOK.md) — End-to-end architecture, macOS/Docker/pooling/Qubes/VM workflows, diagnostics, and smoke checks
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — Complete `config.json` schema, CLI/env/config precedence, quota math, and injected env vars
 - [deploy/qubes/QUBES.md](deploy/qubes/QUBES.md) — Qubes OS `ProxyVM`, air-gapped `qrexec`, and Lima/QEMU/OrbStack Unix-socket deployment kit
+- [deploy/linux/ROOTLESS.md](deploy/linux/ROOTLESS.md) & [deploy/macos/MACOS_TIER5.md](deploy/macos/MACOS_TIER5.md) — Rootless non-`CAP_NET_ADMIN` Linux netstack and native macOS Tier 5 transparent interception guides
 - [extensions/subrun-lm-bridge/README.md](extensions/subrun-lm-bridge/README.md) — Zero-dependency loopback VS Code `vscode.lm` extension setup
 - [DESIGN.md](DESIGN.md), [docs/SECURITY_ASSESSMENT.md](docs/SECURITY_ASSESSMENT.md), & [docs/adr/README.md](docs/adr/README.md) — Architecture design, threat model, and ADRs
 

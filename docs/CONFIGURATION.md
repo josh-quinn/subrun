@@ -39,15 +39,16 @@ Minimal example (see [config.example.json](../config.example.json) for a full te
 
 | Key | Type | Default | Validation / Behavior |
 | --- | --- | --- | --- |
-| `pool` | `BackendId[]` | `[]` | Allowed values: `"claude"`, `"copilot"`, `"agy"`, `"vscode-lm"`. No duplicates. Empty allowed only if `--backend` or `--pool` is passed on CLI. |
+| `pool` | `BackendId[]` | `[]` | Allowed values: `"claude"`, `"copilot"`, `"agy"`, `"codex-acp"`, `"gemini"`, `"vscode-lm"`. No duplicates. Empty allowed only if `--backend` or `--pool` is passed on CLI. |
 | `sticky_ttl_secs` | `u64` | `3600` | Must be `> 0`. TTL for session-sticky routing entries (max `1024` entries, oldest evicted). |
 | `default_cooldown_secs` | `u64` | `60` | Must be `> 0`. Cooldown applied on rate-limit errors without an explicit `Retry-After` (`429`/`529`, quota/overloaded messages). Transient errors use `min(15, default_cooldown_secs)`. |
 | `quotas` | `map<BackendId, BackendQuotaConfig>` | `{}` | Optional per-backend rolling windows (`window_5h`, `window_7d`). |
 | `quotas.<id>.window_5h` | `{ limit_requests?: u64, limit_tokens?: u64 }` | `null` | `18000s` (`5h`) rolling window, `60s` bucket width. `0` = unlimited. |
 | `quotas.<id>.window_7d` | `{ limit_requests?: u64, limit_tokens?: u64 }` | `null` | `604800s` (`7d`) rolling window, `3600s` bucket width. `0` = unlimited. |
 | `aliases` | `map<string, { backend: BackendId, model: string }>` | `{}` | Non-empty key; at most one `*` wildcard and only trailing (e.g. `claude-sonnet-*`); non-empty `model`; rejects multi-step cycles across distinct keys (single-hop self-pinning and same-pattern prefix rewrites are allowed). |
-| `vscode_lm.url` | `string \| null` | `null` | Falls back to `http://127.0.0.1:4000/v1/chat/completions`. Note: `subrun` itself does not validate loopback on `vscode_lm.url`, whereas `extensions/subrun-lm-bridge` enforces `127.0.0.1`. |
+| `vscode_lm.url` | `string \| null` | `null` | Falls back to `http://127.0.0.1:4000/v1/chat/completions`. Validated as loopback-only (`127.0.0.1`, `localhost`, `[::1]`) in `src/config.rs`. |
 | `vscode_lm.token` | `string \| null` | `null` | Optional bearer token for the VS Code LM bridge (lowest precedence; empty strings ignored). |
+| `local_preroute` | `object \| null` | `null` | Optional hybrid loopback Ollama/LM Studio pre-routing: `{ enabled, url, model, max_prompt_chars, max_messages, allow_tools, allow_structured, timeout_secs }`. `url` must be loopback-only (`127.0.0.1`, `localhost`, `[::1]`); fails over pre-stream to the subscription pool when ineligible or unreachable. |
 
 Alias target backend check: `SubrunConfig::validate()` verifies `alias.backend` is present in `config.pool` only when `config.pool` is non-empty. Exact keys match before trailing-`*` prefix patterns; among prefixes, the longest prefix wins.
 
@@ -128,6 +129,8 @@ Read-only mounts added automatically: `/etc/subrun-ca.pem`, `/etc/subrun-ca-bund
 | `claude` | `claude -p --setting-sources "" --no-session-persistence --output-format stream-json --include-partial-messages --verbose --tools "" --disable-slash-commands --permission-mode dontAsk` | Persistent `--input-format stream-json` slot (`capacity = 1`, `TTL = 3600s`) for non-schema text/XML turns; one-shot subprocess for `JsonSchema` or MCP tool turns |
 | `copilot` | `copilot --acp --disable-builtin-mcps --no-custom-instructions --disallow-temp-dir --deny-tool=shell --deny-tool=write --deny-tool=read --deny-tool=url --deny-tool=memory --allow-tool=subrun_tools` (env: `COPILOT_PLUGIN_DIR_ONLY=true`, `COPILOT_AUTO_UPDATE=false`; isolates `HOME` on macOS) | LRU `capacity = 16`, `TTL = 3600s` |
 | `agy` | `agy acp --sandbox --include-default-customizations=false` | LRU `capacity = 16`, `TTL = 3600s` |
+| `codex-acp` | `codex-acp` (JSON-RPC 2.0 ACP stdio) | LRU `capacity = 16`, `TTL = 3600s` |
+| `gemini` | `gemini -p <prompt> --output-format stream-json [--model <gemini-*>]` | One-shot streaming subprocess |
 | `vscode-lm` | `POST http://127.0.0.1:4000/v1/chat/completions` (override via `--vscode-lm-url` or `config.vscode_lm.url`) with optional `Authorization: Bearer <token>` | Stateless HTTP (delegated to VS Code extension) |
 
 ## VS Code Extension Settings (`extensions/subrun-lm-bridge`)

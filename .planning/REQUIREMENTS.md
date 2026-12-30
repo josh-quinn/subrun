@@ -26,8 +26,8 @@
 
 ### Advanced Interception (Phase 8)
 
-- [ ] **INTC-02**: Rootless non-`CAP_NET_ADMIN` Linux netstack interception (`unshare -Urn` + `slirp4netns`/`gvisor-tap-vsock` or `graftcp` launcher mode) intercepts port 443 AI traffic from Linux processes and unprivileged containers without requiring a `CAP_NET_ADMIN` sidecar.
-- [ ] **INTC-01**: Native macOS Tier 5 transparent redirector (`pf` anchor/helper + NetworkExtension `NETransparentProxyProvider` bridge design and runnable macOS helper) intercepts stubborn host macOS binaries outside containers that ignore proxy env vars and `SSL_CERT_FILE`, with explicit documentation and verification of Apple codesigning/entitlement requirements.
+- [x] **INTC-02**: Rootless non-`CAP_NET_ADMIN` Linux netstack interception (`unshare -Urn` + `slirp4netns`/`gvisor-tap-vsock` or `graftcp` launcher mode) intercepts port 443 AI traffic from Linux processes and unprivileged containers without requiring a `CAP_NET_ADMIN` sidecar.
+- [x] **INTC-01**: Native macOS Tier 5 transparent redirector (`pf` anchor/helper + NetworkExtension `NETransparentProxyProvider` bridge design and runnable macOS helper) intercepts stubborn host macOS binaries outside containers that ignore proxy env vars and `SSL_CERT_FILE`, with explicit documentation and verification of Apple codesigning/entitlement requirements.
 
 ## Future / Deferred (v3+)
 
@@ -58,8 +58,8 @@
 | WIRE-03 | Phase 6 | Complete |
 | WIRE-04 | Phase 7 | Complete |
 | HYBR-01 | Phase 7 | Complete |
-| INTC-02 | Phase 8 | Pending |
-| INTC-01 | Phase 8 | Pending |
+| INTC-02 | Phase 8 | Complete |
+| INTC-01 | Phase 8 | Complete |
 
 **Coverage:**
 - v2.0 requirements: 11 total

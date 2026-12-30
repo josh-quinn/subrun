@@ -18,20 +18,27 @@ Commands first. For config keys and env var defaults, see [CONFIGURATION.md](CON
   ▼
 [Unified axum::Router] (16 MiB limit)
   POST /v1/chat/completions | /openai/v1/chat/completions
+  POST /v1/responses        | /openai/v1/responses   (bounded LRU+TTL previous_response_id state)
   POST /v1/messages         | /anthropic/v1/messages
+  POST /v1beta/models/{model}:generateContent | :streamGenerateContent
   GET  /v1/models           | /openai/v1/models | /healthz
+  (Separate loopback-only --ui listener: embedded dashboard + SSE telemetry + pool/config API)
   ▼
-[Tool & Output Bridge] (--tool-bridge auto|mcp|xml)
+[Tool, Multimodal & Reasoning Vault Layer] (--tool-bridge auto|mcp|xml)
   ├─ mcp: ephemeral 127.0.0.1:0 Streamable-HTTP MCP server ("subrun_tools", Bearer token, 250ms grace)
-  └─ xml: streaming <tool_call> lookahead parser + JSON output normalization
+  ├─ xml: streaming <tool_call> lookahead parser + JSON output normalization
+  └─ bounded base64 image attachments (<=8 images, <=8 MiB each, no remote URLs) + reasoning-signature vault
+  ▼
+[Optional HybridPreRouteBackend -> loopback Ollama / LM Studio for short plain-text turns]
   ▼
 [PooledBackend (fill-first, sticky, 5h/7d >=90% quota shedding, pre-stream failover)]
   ├─ ClaudeCliBackend -> `claude -p` (warm `--input-format stream-json` slot, cap 1, TTL 3600s; one-shot for JSON schema or MCP)
-  ├─ AcpBackend       -> `copilot --acp` / `agy acp` (warm JSON-RPC 2.0 stdio actor, LRU cap 16, TTL 3600s)
+  ├─ AcpBackend       -> `copilot --acp` / `agy acp` / `codex-acp` (warm JSON-RPC 2.0 stdio actor, LRU cap 16, TTL 3600s)
+  ├─ GeminiCliBackend -> `gemini -p --output-format stream-json`
   └─ VscodeLmBackend  -> HTTP loopback POST to extensions/subrun-lm-bridge (default http://127.0.0.1:4000/v1/chat/completions)
 ```
 
-Allowlisted MITM/SNI hosts (`src/domain.rs`): `api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`. Currently routed HTTP paths are OpenAI `/v1/chat/completions` and Anthropic `/v1/messages` (plus `/openai/v1/*` and `/anthropic/v1/*` aliases). `StreamPhase` (`Pending -> Streaming -> BetweenBlocks -> Closed`) enforces valid SSE block transitions.
+Allowlisted MITM/SNI hosts (`src/domain.rs`): `api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`. Routed wire protocols cover OpenAI Chat Completions (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), and Google Gemini (`/v1beta/models/{model}:generateContent` & `:streamGenerateContent`). `StreamPhase` (`Pending -> Streaming -> BetweenBlocks -> Closed`) enforces valid SSE block transitions.
 
 ## Workflow 1: macOS Native CLI & Desktop / Electron Apps
 
@@ -139,6 +146,35 @@ Full scripts, policy templates, and troubleshooting notes live in [`deploy/qubes
   1. Host (use a `0700` parent directory to eliminate any bind-to-chmod umask race):
      `mkdir -m 0700 -p /tmp/subrun-sock && subrun serve --backend claude --unix-bind /tmp/subrun-sock/subrun.sock --unix-mode 0600 --unix-target mitm`
   2. Guest: `subrun bridge-listen --bind 127.0.0.1:8788 --unix-connect /tmp/subrun-sock/subrun.sock` (or `subrun bridge-stdio --connect /tmp/subrun-sock/subrun.sock` for stdio-only tunnels).
+
+## Workflow 5: Embedded Control-Plane UI, Rootless Linux & macOS Tier 5
+
+1. **Launch the isolated loopback control-plane dashboard**:
+
+   ```bash
+   subrun serve --pool claude,copilot,agy,codex-acp,gemini,vscode-lm --ui 127.0.0.1:8789
+   ```
+
+   Open the printed tokenized `http://127.0.0.1:8789/?token=<hex>` URL to inspect live metadata-only SSE requests/tool calls, pin/drain/clear-cooldown pool members, monitor `5h`/`7d` utilization bars and `TlsDiagnostics`, edit/save `config.json` atomically, and ping installed backends.
+
+2. **Rootless container mode (zero `CAP_NET_ADMIN` sidecar, `--cap-drop=ALL`)**:
+
+   ```bash
+   subrun container --rootless --backend claude -- --rm kalilinux/kali-rolling:latest curl -sS https://api.openai.com/v1/models
+   ```
+
+   For hardcoded port-443 Linux binaries without host root, see [`deploy/linux/ROOTLESS.md`](../deploy/linux/ROOTLESS.md) and `deploy/linux/rootless-netns.sh`.
+
+3. **Native macOS Tier 5 transparent redirection (`pf` anchor / `NETransparentProxyProvider`)**:
+
+   ```bash
+   # Preview & syntax-check rules (no sudo required):
+   ./deploy/macos/subrun-pf-redirect.sh --port 8443 --exclude-uid "$(id -u)" --dry-run
+   # Or render directly from subrun:
+   subrun macos-pf --port 8443 --exclude-uid "$(id -u)" --dry-run
+   ```
+
+   See [`deploy/macos/MACOS_TIER5.md`](../deploy/macos/MACOS_TIER5.md) for `sudo` load/flush steps and Apple Developer ID / NetworkExtension requirements.
 
 ## Troubleshooting & Verification
 

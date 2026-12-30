@@ -2,11 +2,16 @@
   "contract": "1.0.0",
   "flavor": "core",
   "milestone": "v2.0",
-  "phases": [],
+  "phases": [
+    { "id": 5, "name": "Embedded Control Plane & Localhost Web Dashboard", "status": "complete" },
+    { "id": 6, "name": "Next-Gen Wire Protocols & Reasoning Vault", "status": "complete" },
+    { "id": 7, "name": "Multimodal/Vision, New Backends & Hybrid Local Pre-Routing", "status": "complete" },
+    { "id": 8, "name": "Advanced Interception (Rootless Linux Netstack & macOS Tier 5)", "status": "complete" }
+  ],
   "next": {
-    "command": "/gsd-discuss-phase",
-    "label": "Discuss the first phase",
-    "reason": "Project initialized — plan your first phase"
+    "command": "subrun serve --ui 127.0.0.1:8789",
+    "label": "Review v2.0 & optionally release v2.0.0",
+    "reason": "All 4 v2.0 phases (11/11 REQ-IDs) complete and verified"
   },
-  "updated_at": "2026-12-30T02:58:03.145Z"
+  "updated_at": "2026-12-30T03:45:00.000Z"
 }

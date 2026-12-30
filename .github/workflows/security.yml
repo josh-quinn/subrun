@@ -67,7 +67,7 @@ jobs:
       - name: actionlint (with shellcheck of run steps)
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: shellcheck hooks and scripts
-        run: shellcheck .githooks/* scripts/*.sh deploy/qubes/proxyvm-redirect.sh deploy/qubes/install-guest-ca.sh deploy/qubes/qubes-rpc/subrun.Proxy
+        run: shellcheck .githooks/* scripts/*.sh deploy/qubes/proxyvm-redirect.sh deploy/qubes/install-guest-ca.sh deploy/qubes/qubes-rpc/subrun.Proxy deploy/linux/rootless-netns.sh deploy/macos/subrun-pf-redirect.sh
       - name: zizmor (workflow security)
         uses: zizmorcore/zizmor-action@1e39f8d373aa54ec2f761ee0c382a90848d21b38 # v0.10.0
         with:
