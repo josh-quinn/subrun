@@ -31,7 +31,7 @@ covered_files:
   - src/main.rs
   - src/proxy/router.rs
   - src/session.rs
-covered_digest: "v5:sha256:e59422c14738ca91c8875bb497ead61ee610b5c6c800c017017ee0975e477453"
+covered_digest: "v5:sha256:b115bfe32413f407154d8d6bb746f47023338adb38f45f3ca849e1db4d7cf2d9"
 behavior_unverified: 0
 overrides_applied: 0
 human_verification:
@@ -143,7 +143,7 @@ No blockers (`0` blockers, `0` `unsafe`, `0` debt markers, `0` integration warni
 4. Back in Terminal, paste your token into `SUBRUN_VSCODE_LM_TOKEN` and run streaming + tool-calling tests:
    ```bash
    cd /Users/joshquinn/development/repos/subrun
-   read -s -p "Paste token and press Enter: " SUBRUN_VSCODE_LM_TOKEN; echo ""
+   read -rs 'SUBRUN_VSCODE_LM_TOKEN?Paste token now and press Enter: '; echo " (len=${#SUBRUN_VSCODE_LM_TOKEN})"
    export SUBRUN_VSCODE_LM_TOKEN
    ./target/debug/subrun exec --backend vscode-lm -- python3 fixtures/hostile_openai.py --stream
    ./target/debug/subrun exec --backend vscode-lm -- python3 fixtures/tool_openai.py --stream
@@ -159,7 +159,7 @@ No blockers (`0` blockers, `0` `unsafe`, `0` debt markers, `0` integration warni
 
 **Verification approach:** Goal-backward (ROADMAP SCs + `03-01..03-PLAN.md` `must_haves` + `03-SPEC.md` prohibitions)
 **Must-haves source:** `ROADMAP.md` + `03-01..03-PLAN.md` frontmatter
-**Automated checks:** `cargo test` (110/110), `node --test` (7/7), `cargo clippy --all-targets -- -D warnings` (pass)
+**Automated checks:** `cargo test` (111/111), `node --test` (8/8), `cargo clippy --all-targets -- -D warnings` (pass)
 **Human checks required:** 1 (live VS Code Copilot Chat host)
 
 ---

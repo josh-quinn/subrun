@@ -385,14 +385,27 @@ function selectModel(models, requestedModel) {
   if (!Array.isArray(models) || models.length === 0) {
     return null;
   }
-  if (typeof requestedModel !== "string" || requestedModel.length === 0 || requestedModel === "default") {
-    return models[0];
+  if (
+    typeof requestedModel !== "string" ||
+    requestedModel.length === 0 ||
+    requestedModel === "default" ||
+    requestedModel === "subrun-default"
+  ) {
+    return models.find((m) => m && m.id === "auto") || models[0];
   }
+  const needle = requestedModel.toLowerCase();
   return (
     models.find((m) => m && m.id === requestedModel) ||
     models.find((m) => m && m.family === requestedModel) ||
     models.find((m) => m && m.name === requestedModel) ||
-    null
+    models.find(
+      (m) =>
+        m &&
+        ((typeof m.id === "string" && m.id.toLowerCase().startsWith(needle)) ||
+          (typeof m.family === "string" && m.family.toLowerCase().startsWith(needle)))
+    ) ||
+    models.find((m) => m && m.id === "auto") ||
+    models[0]
   );
 }
 

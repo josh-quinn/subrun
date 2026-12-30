@@ -427,3 +427,40 @@ test("forwards response_format guidance, max_tokens modelOptions, and usage coun
     );
   });
 });
+
+test("selectModel falls back from exact to prefix to auto/first model when models exist", async () => {
+  const chosen = [];
+  const lm = createFakeLm({
+    models: [
+      { id: "gpt-4o-mini", vendor: "copilot", family: "gpt-4o-mini", name: "GPT-4o mini" },
+      { id: "auto", vendor: "copilot", family: "claude-fable", name: "Auto" },
+    ],
+    onSendRequest: ({ model }) => {
+      chosen.push(model.id);
+      return {
+        stream: (async function* () {
+          yield { value: "ok" };
+        })(),
+      };
+    },
+  });
+
+  await withBridge({ lm }, async (baseUrl) => {
+    for (const model of ["gpt-4o", "claude-sonnet-4-5"]) {
+      const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${TEST_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          messages: [{ role: "user", content: "hi" }],
+        }),
+      });
+      assert.equal(resp.status, 200);
+    }
+    assert.deepEqual(chosen, ["gpt-4o-mini", "auto"]);
+  });
+});

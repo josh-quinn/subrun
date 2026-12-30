@@ -1,6 +1,6 @@
 # Testing
 
-## Automated Suite (111 Rust tests + 7 Node tests)
+## Automated Suite (111 Rust tests + 8 Node tests)
 Run all automated checks:
 ```bash
 cargo test
@@ -23,8 +23,8 @@ node --test extensions/subrun-lm-bridge/test/server.test.mjs
 | `tests/diagnostics_tests.rs` | 4 | TLS alert classification, redaction, ring buffer eviction, `/healthz` snapshot |
 | `tests/vscode_lm_contract.rs` | 2 | Real Rust `VscodeLmBackend` <-> Node `extensions/subrun-lm-bridge/server.js` contract |
 
-### Node Tests (`extensions/subrun-lm-bridge/test/server.test.mjs` — 7 tests)
-Loopback-only enforcement, Bearer token SHA-256 timing-safe auth (`401`), `400`/`404`/`413` handling, streaming/non-streaming tool calls, disconnect `CancellationToken` cancellation, and `response_format` + `max_tokens` + `usage` forwarding.
+### Node Tests (`extensions/subrun-lm-bridge/test/server.test.mjs` — 8 tests)
+Loopback-only enforcement, Bearer token SHA-256 timing-safe auth (`401`), `400`/`404`/`413` handling, streaming/non-streaming tool calls, disconnect `CancellationToken` cancellation, `response_format` + `max_tokens` + `usage` forwarding, and exact -> prefix -> `auto`/first model fallback.
 
 ## Fixtures & Live Smoke Scripts
 - `fixtures/`: `hostile_openai.py`, `hostile_anthropic.py`, `hostile_node.mjs`, `tool_openai.py`, `tool_anthropic.py`, `tool_node.mjs`, `structured_json.py`, `hostile_go/`, `hostile_rust/`.
